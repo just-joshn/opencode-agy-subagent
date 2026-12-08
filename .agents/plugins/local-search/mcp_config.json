@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "search": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/search-mcp.mjs"
+      ]
+    }
+  }
+}

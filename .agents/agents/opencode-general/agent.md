@@ -5,15 +5,13 @@ mainAgent: true
 subagent: false
 model: inherit
 commandExecutionPolicy: sandbox
+plugins:
+  - ../../plugins/local-search
 tools:
   - read_file
   - write_file
   - edit_file
-  - grep_search
-  - list_dir
-  - find_by_name
   - search_web
-  - read_url_content
   - run_command
   - manage_task
 ---
