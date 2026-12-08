@@ -354,19 +354,22 @@ class Verification:
             )
 
     def agy_stream(self, step, agent, prompt):
-        output = self.command(
-            step,
-            "agy",
-            "--agent",
-            f"opencode-{agent}",
-            "--sandbox",
-            "--output-format",
-            "stream-json",
-            "--print-timeout",
-            "45s",
-            "-p",
-            prompt,
+        """Run agy with the bridge's own arguments, streaming events instead of one reply."""
+        args = json.loads(
+            self.command(
+                f"{step}-args",
+                "node",
+                "--input-type=module",
+                "-e",
+                "const { agyArgs } = await import(process.argv[1]);"
+                "console.log(JSON.stringify(agyArgs(process.argv[2],"
+                " { prompt: process.argv[3], format: 'stream-json' })))",
+                str(self.work / f".opencode/plugins/{SERVER}/run-agy.mjs"),
+                agent,
+                prompt,
+            )
         )
+        output = self.command(step, "agy", *args, timeout=300)
         events = [json.loads(line) for line in output.splitlines()]
         require(
             any(event.get("result", {}).get("status") == "SUCCESS" for event in events),
@@ -441,8 +444,10 @@ class Verification:
                     for step in completed_steps(events)
                 )
                 and any(
-                    "peps.python.org/pep-0008"
-                    in event.get("result", {}).get("response", "")
+                    re.search(
+                        r"(peps\.python\.org|python\.org/dev/peps)/pep-0008",
+                        event.get("result", {}).get("response", ""),
+                    )
                     for event in events
                 ),
                 f"{agent}: no completed web search with the expected public link",
