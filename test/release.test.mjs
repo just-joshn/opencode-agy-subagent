@@ -67,6 +67,47 @@ test("invalid versions and missing or duplicate changelog notes fail planning", 
   }
 })
 
+test("build metadata fails planning and packing before npm drops it", (t) => {
+  const cwd = scratch(t)
+  writeFileSync(join(cwd, "package.json"), '{"name":"fixture-pkg","version":"0.2.0+build.5","files":["CHANGELOG.md"]}')
+  writeFileSync(join(cwd, "CHANGELOG.md"), "## 0.2.0+build.5\n- Notes.\n")
+  for (const args of [["plan"], ["pack", "out"]]) {
+    const result = spawnSync(process.execPath, [planner, ...args], { cwd, encoding: "utf8" })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /build metadata "\+build\.5"/)
+  }
+})
+
+test("release notes keep fenced code and end at the next real H2", (t) => {
+  const cwd = scratch(t)
+  writeFileSync(join(cwd, "package.json"), '{"name":"fixture-pkg","version":"0.1.0","files":["CHANGELOG.md"]}')
+  const notes = [
+    "Configuration with comments:",
+    "",
+    "```sh",
+    "## Set up the project",
+    "printf '%s\\n' ready",
+    "```",
+    "",
+    "~~~~md",
+    "## 0.1.0",
+    "```",
+    "## Still code",
+    "~~~~",
+    "",
+    "This paragraph belongs to 0.1.0.",
+    "    ## indented code, not a heading",
+  ].join("\n")
+  const changelog = [
+    "# Changelog", "", "## Unreleased", "", "```", "## 0.1.0", "```", "",
+    "## 0.1.0 ##", "", notes, "", "##   0.0.9", "", "Older notes.", "",
+  ].join("\n")
+  writeFileSync(join(cwd, "CHANGELOG.md"), changelog)
+  const result = spawnSync(process.execPath, [planner, "pack", "out"], { cwd, encoding: "utf8" })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readFileSync(join(cwd, "out/release-notes.md"), "utf8"), `${notes}\n`)
+})
+
 function publicationFixture(t) {
   const cwd = scratch(t)
   const bin = join(cwd, "bin")

@@ -10,6 +10,12 @@ const match = typeof version === "string" && semver.exec(version)
 if (!match || match[4]?.split(".").some((id) => /^0\d+$/.test(id))) {
   throw new Error(`Invalid release version: ${version}`)
 }
+if (match[5]) {
+  throw new Error(
+    `Release version ${version} has build metadata "+${match[5]}". ` +
+    "npm removes build metadata. Use a version without it in package.json and CHANGELOG.md.",
+  )
+}
 
 const tag = `v${version}`
 const prerelease = Boolean(match[4])
@@ -21,9 +27,25 @@ if (prerelease) {
 }
 
 function changelogNotes() {
-  const sections = readFileSync("CHANGELOG.md", "utf8").split(/^## /m).slice(1)
-  const matching = sections.filter((section) => section.split("\n", 1)[0].trim() === version)
-  const notes = matching[0]?.split("\n").slice(1).join("\n").trim()
+  const sections = []
+  let fenceEnd
+  for (const line of readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/)) {
+    if (fenceEnd) {
+      if (fenceEnd.test(line)) fenceEnd = undefined
+    } else {
+      const fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line)?.[1]
+      const heading = /^ {0,3}##(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(line)
+      if (fence) {
+        fenceEnd = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`)
+      } else if (heading) {
+        sections.push({ title: heading[1] ?? "", lines: [] })
+        continue
+      }
+    }
+    sections.at(-1)?.lines.push(line)
+  }
+  const matching = sections.filter((section) => section.title === version)
+  const notes = matching[0]?.lines.join("\n").trim()
   if (matching.length !== 1 || !notes) {
     throw new Error(`CHANGELOG.md must contain exactly one nonempty section titled "## ${version}"`)
   }

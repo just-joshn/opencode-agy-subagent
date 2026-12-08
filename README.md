@@ -17,9 +17,9 @@ General can edit workspace files. Explore has no file-editing or shell tools. Bo
 
 To prepare a release:
 
-1. Set the next SemVer version in `package.json` and refresh `package-lock.json`. Add a nonempty `## <version>` section with the same version in `CHANGELOG.md`.
+1. Set the next SemVer version in `package.json` and refresh `package-lock.json`. Omit build metadata such as `+build.5`, which npm removes. Add a nonempty `## <version>` section in `CHANGELOG.md`. The release notes end at the next `##` heading outside a fenced code block.
 2. Run `npm ci` and `npm test`. For a release preview, push a `release/**` branch. The Release workflow uploads the tarball and checksum as an Actions artifact and tests the downloaded tarball with the pinned OpenCode CLI. These checks use local fixtures and do not require model credentials.
-3. Merge the version change to `main`. The Release workflow verifies the artifact and publishes that exact tarball to GitHub Releases. It skips a `main` push with an unchanged version. For a retry, rerun the failed workflow or dispatch **Release** on `main` with **Publish** checked. Prereleases do not replace the latest stable GitHub release.
+3. Merge the version change to `main`. The Release workflow verifies the artifact and publishes that exact tarball to GitHub Releases. It skips a `main` push with an unchanged version. Rerun the original workflow to retry publication from its commit. A manual **Release** dispatch with **Publish** checked uses the current `main` commit. It can resume a draft only if the draft targets that commit. Prereleases do not replace the latest stable GitHub release.
 
 ### Enable npm publishing
 
