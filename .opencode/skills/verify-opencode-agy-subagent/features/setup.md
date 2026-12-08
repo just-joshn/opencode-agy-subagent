@@ -5,7 +5,7 @@ The user copies the bridge and profiles into a project and verifies that OpenCod
 ## Sub-features
 
 - `setup-discover` lists the bridge and both Antigravity profiles.
-- `setup-native-removal` confirms native General and Explore are absent.
+- `setup-provider` confirms General and Explore run on the `antigravity` provider.
 - `setup-restart` verifies a fresh server can still delegate.
 
 ## How to get to it (user POV)
@@ -18,8 +18,8 @@ The user copies the bridge and profiles into a project and verifies that OpenCod
 
 Preconditions: the pinned CLIs, Node.js, ripgrep, and Antigravity sign-in are available.
 
-- **Discover and restart.** Run `"$verify" setup`. Inspect `doctor-agents.json`, `doctor-plugins.json`, and `doctor-agy-agents.json`. Expect `antigravity-subagents`, both `opencode-*` profiles, and no native `general` or `explore` agent.
-- **Delegate after restart.** Check `after-restart.json` for a completed Explore call with an Antigravity ID and `VERIFY_READ_ONLY_C31` from the fixture. Opening a fresh port alone is insufficient.
+- **Discover and restart.** Run `"$verify" setup`. Inspect `doctor-agents.json`, `doctor-plugins.json`, and `doctor-agy-agents.json`. Expect `antigravity-subagents`, both `opencode-*` profiles, and `general` and `explore` with models `antigravity/general` and `antigravity/explore`.
+- **Delegate after restart.** Check `after-restart.json` for a completed Explore call and `after-restart-child.json` for an `antigravity` child whose answer has `VERIFY_READ_ONLY_C31` from the fixture. Opening a fresh port alone is insufficient.
 
 ## Gotchas
 

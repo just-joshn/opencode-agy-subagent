@@ -3,15 +3,5 @@
 
   "plugins": [
     "./.opencode/plugins/antigravity-subagents"
-  ],
-
-  "agents": {
-    "general": {
-      "disabled": true
-    },
-
-    "explore": {
-      "disabled": true
-    }
-  }
+  ]
 }

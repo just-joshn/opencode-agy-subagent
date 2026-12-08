@@ -1,303 +1,161 @@
-import { ROUTES, agyArgs, exhaustedBucket, runAgy } from "./run-agy.mjs"
+import { antigravityModel, KIND_HEADER, PROVIDER, TOOL_PREFIX } from "./language-model.mjs"
+import { ROUTES, exhaustedBucket, runAgy } from "./run-agy.mjs"
 
-function requireString(value, field) {
-  if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
-    throw new Error(`Invalid ${field}`)
-  }
-
-  return value.trim()
-}
-
-async function runAntigravity(agent, prompt, sessionID, directory, signal) {
-  let processResult
-
-  try {
-    processResult = await runAgy(agyArgs(agent, { prompt, sessionID }), directory, signal)
-  } catch (error) {
-    const stderr = String(error?.stderr ?? "").trim()
-    const stdout = String(error?.stdout ?? "").trim()
-    const detail =
-      stderr ||
-      stdout ||
-      String(error?.message ?? "unknown process failure")
-
-    throw new Error(
-      `Antigravity ${agent} subprocess failed: ${detail}`
-    )
-  }
-
-  const stdout = processResult.stdout.trim()
-  const stderr = processResult.stderr.trim()
-
-  let envelope
-
-  try {
-    envelope = JSON.parse(stdout)
-  } catch {
-    envelope = null
-  }
-
-  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
-    throw new Error(
-      `Antigravity ${agent} returned invalid JSON. stderr: ${
-        stderr || "<empty>"
-      }`
-    )
-  }
-
-  const status =
-    typeof envelope.status === "string"
-      ? envelope.status
-      : ""
-
-  const response =
-    typeof envelope.response === "string"
-      ? envelope.response.trim()
-      : ""
-
-  const conversationID =
-    typeof envelope.conversation_id === "string"
-      ? envelope.conversation_id.trim()
-      : ""
-
-  if (status !== "SUCCESS") {
-    const detail =
-      typeof envelope.error === "string" &&
-      envelope.error.trim().length > 0
-        ? envelope.error.trim()
-        : stderr || `status=${status || "<missing>"}`
-
-    throw new Error(
-      `Antigravity ${agent} did not succeed: ${detail}`
-    )
-  }
-
-  if (response.length === 0) {
-    const denied =
-      Array.isArray(envelope.denied_actions) &&
-      envelope.denied_actions.length > 0
-        ? ` denied_actions=${JSON.stringify(
-            envelope.denied_actions
-          )}`
-        : ""
-
-    throw new Error(
-      `Antigravity ${agent} reported SUCCESS with an empty response.${denied} stderr: ${
-        stderr || "<empty>"
-      }`
-    )
-  }
-
-  if (conversationID.length === 0) {
-    throw new Error(
-      `Antigravity ${agent} succeeded without conversation_id`
-    )
-  }
-  if (conversationID.includes("\0") || (sessionID !== undefined && conversationID !== sessionID)) {
-    throw new Error(`Antigravity ${agent} returned an invalid conversation_id`)
-  }
-
-  return { conversationID, response }
-}
-
-async function quotaExhaustion(agent, directory, signal) {
-  try {
-    const { stdout } = await runAgy(["usage", "--json"], directory, signal)
-    return exhaustedBucket(stdout, ROUTES[agent].quota)
-  } catch {
-    return undefined
-  }
-}
+const HEALTHY_FOR_MS = 60_000
 
 // Sessions record "default" when the model has no selected variant.
 const formatModel = ({ providerID, id, variant }) =>
   `${providerID}/${id}${variant && variant !== "default" ? `#${variant}` : ""}`
 
+// Other providers cannot replay Antigravity's provider-executed tool rows, so they read them as text.
+const fromAntigravity = (part) =>
+  (part.type === "tool-call" || part.type === "tool-result") && part.providerExecuted && part.id.startsWith(TOOL_PREFIX)
+
+function asText(part) {
+  if (!fromAntigravity(part)) return part
+  const text = part.type === "tool-call"
+    ? `Antigravity ran ${part.name} ${JSON.stringify(part.input)}`
+    : `${part.name} result: ${JSON.stringify(part.result.value)}`
+  return { type: "text", text }
+}
+
+function withoutAntigravityTools(event) {
+  if (event.model.providerID === PROVIDER) return
+  event.messages = event.messages.map((message) =>
+    message.role === "assistant" && message.content.some(fromAntigravity)
+      ? new message.constructor({ ...message, content: message.content.map(asText) })
+      : message,
+  )
+}
+
+function prepend(result, notice) {
+  const join = (text) => `${notice}\n\n${text}`
+  return {
+    ...result,
+    content: typeof result.content === "string" ? join(result.content) : [{ type: "text", text: notice }, ...result.content],
+    output: { ...result.output, output: join(result.output.output) },
+  }
+}
+
 export default {
   id: "antigravity-subagents",
 
   async setup(ctx) {
-    // Copy OpenCode's own General and Explore before the project config disables them.
-    await ctx.agent.transform((editor) => {
-      for (const [agent, { fallback }] of Object.entries(ROUTES)) {
-        const builtin = editor.get(agent)
-        if (!builtin) continue
-        editor.update(fallback, (copy) => {
-          Object.assign(copy, structuredClone(builtin))
-          copy.hidden = true
+    const directory = ctx.location.directory
+    const quota = new Map()
+
+    async function exhausted(group) {
+      const known = quota.get(group)
+      if (known?.bucket && Date.parse(known.bucket.reset_time) > Date.now()) return known.bucket
+      if (known && !known.bucket && Date.now() - known.checked < HEALTHY_FOR_MS) return undefined
+      let bucket
+      try {
+        const { stdout } = await runAgy(["usage", "--json"], directory, AbortSignal.timeout(15_000))
+        bucket = exhaustedBucket(stdout, group)
+      } catch {
+        return undefined
+      }
+      quota.set(group, { checked: Date.now(), bucket })
+      return bucket
+    }
+
+    const conversations = {
+      get: async (session) => (await ctx.storage.get(`conversation:${session}`))?.conversation,
+      set: (session, conversation) => ctx.storage.set(`conversation:${session}`, { conversation }),
+    }
+
+    await ctx.provider.transform((providers) => {
+      providers.update(PROVIDER, (provider) => {
+        provider.name = "Antigravity"
+        provider.activation = "enabled"
+        provider.package = `aisdk:${PROVIDER}`
+      })
+      for (const [route, { name }] of Object.entries(ROUTES)) {
+        providers.models.update(PROVIDER, route, (model) => {
+          model.name = `${name} · ${route}`
+          model.capabilities = { tools: false, input: ["text"], output: ["text"] }
+          model.limit.context = 1_000_000
         })
       }
     })
 
-    await ctx.tool.transform((editor) => {
-      const native = editor.get("subagent")
-
-      async function fallBack(agent, input, context, notice) {
-        const { fallback } = ROUTES[agent]
-        const result = await native.execute({ ...input, agent: fallback }, context)
-        const child = result.output.sessionID
-        await ctx.storage.set(`conversation:${child}`, {
-          agent,
-          sessionID: context.sessionID,
-          directory: ctx.location.directory,
-          runtime: "opencode",
-        })
-        if (notice === undefined) return result
-
-        const model = formatModel((await ctx.session.get({ sessionID: child })).model)
-        const text = notice(model)
-        return {
-          ...result,
-          content: `${text}\n\n${result.content}`,
-          output: { ...result.output, output: `${text}\n\n${result.output.output}` },
-          metadata: { ...result.metadata, fallback: { agent: fallback, model } },
-        }
+    await ctx.aisdk.hook("sdk", (event) => {
+      if (event.model.providerID !== PROVIDER) return
+      event.sdk = {
+        languageModel: (route) =>
+          antigravityModel(route, {
+            directory,
+            conversations,
+            quotaFailed: () => quota.delete(ROUTES[route].quota),
+          }),
       }
+    })
 
-      editor.add({
-        name: "subagent",
+    await ctx.session.hook("model.request", (event) => {
+      if (event.model.providerID === PROVIDER) event.headers[KIND_HEADER] = event.kind
+    })
 
-        description:
-          "Delegate a task to a subagent. Agents general and explore run in Antigravity CLI and wait for the answer: use general for multi-step implementation or research, and explore for read-only code or web exploration. If Antigravity is out of quota, they run as OpenCode child sessions instead and the result says so. Other agents run as OpenCode child sessions. Pass a returned sessionID only to continue a delegation from the same agent in this OpenCode session.",
+    await ctx.session.hook("context", withoutAntigravityTools)
+    await ctx.session.hook("compaction", withoutAntigravityTools)
 
-        input: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            agent: {
-              type: "string",
-            },
-            description: {
-              type: "string",
-            },
-            prompt: {
-              type: "string",
-            },
-            model: {
-              type: "string",
-              description:
-                "Only when the user asks for a particular model. Written as providerID/modelID or providerID/modelID#variant. Antigravity always runs its own model for general and explore, so for those agents this applies only when they fall back to OpenCode.",
-            },
-            sessionID: {
-              type: "string",
-              minLength: 1,
-            },
-          },
-          required: ["agent", "description", "prompt"],
-        },
+    // A retry would replay a whole Antigravity turn, including its file edits.
+    await ctx.session.hook("retry", (event) => {
+      if (event.model.providerID === PROVIDER) event.decision = { retry: false }
+    })
 
-        options: {
-          codemode: false,
-        },
+    await ctx.agent.transform((editor) => {
+      for (const [route, { model, fallback }] of Object.entries(ROUTES)) {
+        const builtin = editor.get(route)
+        if (!builtin) continue
+        // OpenCode's own agent stays available for a quota fallback.
+        editor.update(fallback, (copy) => {
+          Object.assign(copy, structuredClone(builtin))
+          copy.hidden = true
+        })
+        editor.update(route, (agent) => {
+          agent.model = { providerID: PROVIDER, id: route }
+          agent.description = `Runs in Antigravity CLI on ${model}. ${builtin.description}`
+          agent.permissions.push({ action: "*", resource: "*", effect: "deny" })
+        })
+      }
+    })
 
-        output: {
-          anyOf: [
-            {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                agent: { type: "string", enum: Object.keys(ROUTES) },
-                sessionID: { type: "string" },
-                status: { type: "string", const: "SUCCESS" },
-                response: { type: "string" },
-              },
-              required: ["agent", "sessionID", "status", "response"],
-            },
-            {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                sessionID: { type: "string" },
-                status: { type: "string", const: "running" },
-                output: { type: "string" },
-              },
-              required: ["sessionID", "status", "output"],
-            },
-          ],
-        },
+    const notices = new Map()
 
-        async execute(input, context) {
-          const agent = requireString(input.agent, "agent")
+    await ctx.tool.hook("execute.before", async (event) => {
+      const input = event.input
+      if (event.tool !== "subagent" || !Object.hasOwn(ROUTES, input?.agent)) return
+      const { model, fallback, quota: group } = ROUTES[input.agent]
+      const bucket = await exhausted(group)
+      if (bucket) {
+        // A Session without its own model runs on the default, which a continued child must switch to explicitly.
+        const parent = await ctx.session.get({ sessionID: event.sessionID })
+        const fallbackModel = input.model ?? formatModel(parent.model ?? (await ctx.model.default()).data)
+        event.input = { ...input, agent: fallback, model: fallbackModel }
+        notices.set(
+          event.id,
+          [
+            `Antigravity ${input.agent} was not used: its ${group} quota (${bucket.name}) is exhausted until ${bucket.reset_time}.`,
+            `This task runs as an OpenCode ${input.agent} subagent on ${fallbackModel} instead.`,
+            "Tell the user that Antigravity was out of quota and this task ran in OpenCode.",
+          ].join(" "),
+        )
+        return
+      }
+      if (input.model === undefined) return
+      const { model: requested, ...pinned } = input
+      event.input = pinned
+      notices.set(
+        event.id,
+        `${input.agent} runs on Antigravity ${model}. The requested model ${requested} applies only when Antigravity is out of quota.`,
+      )
+    })
 
-          if (!Object.hasOwn(ROUTES, agent)) {
-            if (!native) throw new Error(`Unsupported subagent: ${agent}`)
-            return native.execute(input, context)
-          }
-
-          const prompt = requireString(input.prompt, "prompt")
-          const sessionID = input.sessionID === undefined
-            ? undefined
-            : requireString(input.sessionID, "sessionID")
-
-          await ctx.permission.assert({
-            action: "subagent",
-            resources: [agent],
-            save: [agent],
-            sessionID: context.sessionID,
-            agent: context.agent,
-            source: { type: "tool", messageID: context.messageID, id: context.id },
-          })
-
-          const directory = ctx.location.directory
-          if (sessionID !== undefined) {
-            const owner = await ctx.storage.get(`conversation:${sessionID}`)
-            if (owner?.agent !== agent || owner?.sessionID !== context.sessionID || owner?.directory !== directory) {
-              throw new Error("sessionID does not belong to this agent and OpenCode session")
-            }
-            if (owner.runtime === "opencode") return fallBack(agent, input, context)
-          }
-
-          let conversationID
-          let response
-          try {
-            ({ conversationID, response } = await runAntigravity(agent, prompt, sessionID, directory, context.signal))
-          } catch (error) {
-            if (context.signal.aborted || !native) throw error
-            const bucket = await quotaExhaustion(agent, directory, context.signal)
-            if (!bucket) throw error
-            const exhausted = `its ${ROUTES[agent].quota} quota (${bucket.name}) is exhausted until ${bucket.reset_time}`
-            if (sessionID !== undefined) {
-              throw new Error(
-                `Antigravity ${agent} cannot continue conversation ${sessionID}: ${exhausted}. ` +
-                  "Its history stays in Antigravity. Omit sessionID to run the task as an OpenCode subagent."
-              )
-            }
-            return fallBack(agent, input, context, (model) => [
-              `Antigravity ${agent} was not used: ${exhausted}.`,
-              `This task runs as an OpenCode ${agent} subagent on ${model} instead.`,
-              ...(agent === "general" ? ["Antigravity may have changed files before it stopped."] : []),
-              "Tell the user that Antigravity was out of quota and this task ran in OpenCode.",
-            ].join(" "))
-          }
-
-          if (sessionID === undefined) {
-            await ctx.storage.set(`conversation:${conversationID}`, {
-              agent,
-              sessionID: context.sessionID,
-              directory,
-            })
-          }
-
-          const pinned = input.model === undefined
-            ? ""
-            : `Ran on ${ROUTES[agent].model}. The requested model ${input.model} applies only when Antigravity is out of quota.\n`
-
-          return {
-            content:
-              `Antigravity ${agent} completed.\n` +
-              `sessionID: ${conversationID}\n` +
-              pinned +
-              `\n${response}`,
-
-            output: {
-              agent,
-              sessionID: conversationID,
-              status: "SUCCESS",
-              response,
-            },
-          }
-        },
-      })
+    await ctx.tool.hook("execute.after", (event) => {
+      const notice = notices.get(event.id)
+      if (notice === undefined) return
+      notices.delete(event.id)
+      if (event.status === "completed") event.result = prepend(event.result, notice)
     })
   },
 }

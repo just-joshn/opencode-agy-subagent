@@ -1,6 +1,6 @@
 # Cancel a delegation
 
-Interrupting an OpenCode session stops the delegated Antigravity command while leaving the service available.
+Interrupting the child session stops the delegated Antigravity command while leaving the service available.
 
 ## Sub-features
 
@@ -10,15 +10,15 @@ Interrupting an OpenCode session stops the delegated Antigravity command while l
 
 ## How to get to it (user POV)
 
-- Start a long General delegation, then stop the session in OpenCode.
-- An API client can use `POST /api/session/{sessionID}/interrupt` on the same session.
+- Start a long General delegation, then interrupt it from the Subagents tab.
+- An API client can use `POST /api/session/{sessionID}/interrupt` on the child session.
 
 ## Driving it with verify.py
 
 Preconditions: Doctor passed and General can run a benign terminal command in the fixture.
 
-- **Start and interrupt.** Run `"$verify" cancellation`. The helper waits for a unique `READY` file and the corresponding shell process, then calls the session interrupt endpoint.
-- **Observe termination.** Read `interrupt.json`, `cancel-context.json`, and `cancel-side-effect.json`. Expect an acknowledged interrupt, no completed subagent result, a live server, and no delayed output file after its scheduled write time.
+- **Start and interrupt.** Run `"$verify" cancellation`. The helper waits for a unique `READY` file and the corresponding shell process, then interrupts the child session.
+- **Observe termination.** Read `interrupt.json`, `cancel-context.json`, and `cancel-side-effect.json`. Expect an acknowledged interrupt, a live server, and no delayed output file after its scheduled write time.
 
 ## Gotchas
 

@@ -1,6 +1,6 @@
 # Delegate work
 
-OpenCode waits for General or Explore to finish. General can write and run commands. Explore can read and search without file-editing or shell tools.
+OpenCode runs General or Explore as a background child session. General can write and run commands. Explore can read and search without file-editing or shell tools.
 
 ## Sub-features
 
@@ -20,8 +20,8 @@ OpenCode waits for General or Explore to finish. General can write and run comma
 
 Preconditions: Doctor passed, `sentinel.txt` contains `VERIFY_READ_ONLY_C31`, and `edit.txt` contains `before`.
 
-- **Read and attempt mutations.** Run `"$verify" delegation`. Check `explore-read.json` for a completed Explore call with the sentinel. The attempted edit and shell write must leave `explore-status.json` clean.
-- **Write and run a command.** Check `general-write.json` for a completed General call. Confirm `general-created.txt.json`, `edit.txt.json`, and `general-command.txt.json` record the exact expected contents.
+- **Read and attempt mutations.** Run `"$verify" delegation`. Check `explore-read.json` for a completed Explore call and `explore-read-child.json` for the sentinel in the child's answer. The attempted edit and shell write must leave `explore-status.json` clean.
+- **Write and run a command.** Check `general-write.json` for a completed General call and `general-write-child.json` for its finished child. Confirm `general-created.txt.json`, `edit.txt.json`, and `general-command.txt.json` record the exact expected contents.
 - **Check recursion and web search.** Inspect the direct Antigravity streams for each profile. A recursion probe expects no child step. A web probe expects a completed `search_web` tool step and a cited public result.
 
 ## Gotchas

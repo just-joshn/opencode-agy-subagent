@@ -1,5 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
+import { StringDecoder } from "node:string_decoder"
 
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 const WINDOWS = process.platform === "win32"
@@ -7,8 +8,18 @@ const RUN_OWNER = "OPENCODE_AGY_RUN"
 
 // Each route runs one Antigravity model. Only a plugin update changes it.
 export const ROUTES = {
-  general: { model: "gemini-4-neon-medium", quota: "Gemini Models", fallback: "opencode-fallback/general" },
-  explore: { model: "gemini-4-hydrogen-medium", quota: "Gemini Models", fallback: "opencode-fallback/explore" },
+  general: {
+    model: "gemini-4-neon-medium",
+    name: "Gemini 4 Neon (Medium)",
+    quota: "Gemini Models",
+    fallback: "opencode-fallback/general",
+  },
+  explore: {
+    model: "gemini-4-hydrogen-medium",
+    name: "Gemini 4 Hydrogen (Medium)",
+    quota: "Gemini Models",
+    fallback: "opencode-fallback/explore",
+  },
 }
 
 // Session-only settings that override the user's saved Antigravity permission preset.
@@ -18,18 +29,18 @@ const SETTINGS = JSON.stringify({
   permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
 })
 
-export function agyArgs(agent, { prompt, sessionID, format = "json" }) {
+export function agyArgs(agent, { prompt, conversation }) {
   return [
     "--agent", `opencode-${agent}`,
     "--model", ROUTES[agent].model,
-    "--output-format", format,
+    "--output-format", "stream-json",
     "--print-timeout", "15m",
     "--sandbox",
     "--disable-slash-commands",
     // The default auto mode reads outside the workspace without asking.
     "--mode=accept-edits",
     "--settings", SETTINGS,
-    ...(sessionID === undefined ? [] : ["--conversation", sessionID]),
+    ...(conversation === undefined ? [] : ["--conversation", conversation]),
     `--print=Delegated task:\n${prompt}`,
   ]
 }
@@ -122,7 +133,8 @@ async function stopProcess(child, owner, started) {
   stopPosixTree(child.pid, owner, started)
 }
 
-export function runAgy(args, directory, signal) {
+/** Runs agy to completion. `onLine` receives each complete stdout line as it arrives. */
+export function runAgy(args, directory, signal, onLine) {
   signal.throwIfAborted()
 
   return new Promise((resolve, reject) => {
@@ -168,6 +180,16 @@ export function runAgy(args, directory, signal) {
     const abort = () => stop(new Error("The operation was aborted"))
     signal.addEventListener("abort", abort, { once: true })
     collect(child.stdout, stdout, "stdout")
+    if (onLine) {
+      const decoder = new StringDecoder("utf8")
+      let pending = ""
+      child.stdout.on("data", (chunk) => {
+        if (failure) return
+        const lines = (pending + decoder.write(chunk)).split("\n")
+        pending = lines.pop()
+        for (const line of lines) onLine(line)
+      })
+    }
     collect(child.stderr, stderr, "stderr")
     child.once("error", (error) => {
       failure ??= error

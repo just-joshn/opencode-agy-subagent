@@ -5,7 +5,7 @@ description: Verify the opencode-agy-subagent CLI bridge on OpenCode 2.4.5 and A
 
 # Verify the OpenCode–Antigravity bridge
 
-The user sends an OpenCode prompt that calls `subagent`. The bridge waits for `agy`, then returns the reply and Antigravity conversation ID. Read the [feature map](features/README.md) before choosing a check.
+The user sends an OpenCode prompt that calls `subagent`. OpenCode starts a General or Explore child session on the plugin's `antigravity` provider, which runs `agy` for each turn and streams the reply into the child. Read the [feature map](features/README.md) before choosing a check.
 
 ## Launch
 
@@ -28,7 +28,7 @@ Antigravity still uses the signed-in profile in the current `HOME`; the helper d
 "$verify" doctor
 ```
 
-This checks versions, profile and bridge discovery, native agent removal, and both live model routes in a disposable instance. The readiness prompts do not change fixture files. They do make real model requests and create verification conversations. If Doctor fails, read the matching command's evidence and resolve the missing version, model, or authentication before driving the instance.
+This checks versions, profile and bridge discovery, the `antigravity` models on General and Explore, and both live model routes in a disposable instance. The readiness prompts do not change fixture files. They do make real model requests and create verification conversations. If Doctor fails, read the matching command's evidence and resolve the missing version, model, or authentication before driving the instance.
 
 ## Drive
 
@@ -49,9 +49,9 @@ The helper drives prompts with `opencode --server … run --archived --format js
 Read the `Evidence:` directory printed at startup. By default it is a new OS temporary directory named `verify-agy-evidence-*`. To retain it elsewhere, pass `--evidence` with a new absolute directory outside the checkout.
 
 - `results.json` and `summary.json` hold the verdicts. Each feature directory has command arguments, standard output and error, exit status, and the owned server log.
-- Verify the `subagent` event itself. A final answer alone does not prove the parent delegated. Match the requested role, outcome, and returned conversation ID. For file effects, check the recorded file content or Git state as well.
-- For cancellation, keep the admitted prompt, interrupt response, tool state, and marker-file result. For approvals, keep the scoped permission request and the subsequent tool result. Only claim local search tool use when the stream records `call_mcp_tool` with `search_workspace`.
-- The protocol and malformed-response probes exercise the production tool boundary using synthetic input or `agy` output. Label those checks separately from real OpenCode and Antigravity runs.
+- Verify the `subagent` event itself. A final answer alone does not prove the parent delegated. Match the requested role, the child session's agent and `antigravity` model in `*-child.json`, and the child's answer. For file effects, check the recorded file content or Git state as well.
+- For cancellation, keep the admitted prompt, the child interrupt response, the child transcript, and the marker-file result. For approvals, keep the scoped permission request and the subsequent tool result. Only claim local search tool use when the stream records `call_mcp_tool` with `search_workspace`.
+- The protocol and malformed-response probes exercise the production language model using synthetic `agy` output. Label those checks separately from real OpenCode and Antigravity runs.
 - Evidence has synthetic prompts and absolute fixture paths. Review logs before sharing them. Do not use personal prompts or project files as test data.
 
 ## Cleanup

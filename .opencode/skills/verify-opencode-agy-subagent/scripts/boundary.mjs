@@ -7,8 +7,8 @@ import { pathToFileURL } from "node:url"
 const work = process.cwd()
 const scratch = resolve(process.argv[2])
 assert.equal(work, join(scratch, "project"), "Run only inside the verification fixture")
-const entry = join(work, ".opencode/plugins/antigravity-subagents/index.js")
-const { default: plugin } = await import(pathToFileURL(entry))
+const plugin = join(work, ".opencode/plugins/antigravity-subagents")
+const { antigravityModel, KIND_HEADER, SESSION_HEADER } = await import(pathToFileURL(join(plugin, "language-model.mjs")))
 const bin = join(scratch, "fixture-bin")
 const calls = join(scratch, "agy-calls.jsonl")
 mkdirSync(bin)
@@ -21,109 +21,77 @@ process.exitCode = Number(process.env.VERIFY_AGY_EXIT || 0)
 process.env.PATH = `${bin}${delimiter}${process.env.PATH}`
 process.env.VERIFY_AGY_CALLS = calls
 
-const owners = new Map()
-const nativeCalls = []
-const native = {
-  execute: async (input) => {
-    nativeCalls.push(input)
-    return { output: { sessionID: "ses_fixture", status: "running", output: "NATIVE" } }
-  },
-}
-let tool
-const ctx = {
-  agent: { transform: async () => {} },
-  location: { directory: work },
-  permission: { assert: async () => {} },
-  storage: {
-    get: async (key) => owners.get(key),
-    set: async (key, value) => owners.set(key, value),
-  },
-  tool: {
-    transform: (register) => register({
-      get: (id) => (id === "subagent" ? native : undefined),
-      add: (definition) => { tool = definition },
-    }),
-  },
-}
-await plugin.setup(ctx)
-assert.equal(tool.name, "subagent")
-assert.equal(tool.output?.anyOf?.length, 2, "Expected Antigravity and native output schemas")
-const context = {
-  sessionID: "fixture-parent",
-  agent: "build",
-  id: "fixture-tool-call",
-  messageID: "fixture-message",
-  signal: new AbortController().signal,
-}
-const run = (input, overrides) => tool.execute(
-  { agent: "general", description: "Verification", prompt: "Reply OK", ...input },
-  { ...context, ...overrides },
-)
-const invocations = () => readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-const good = JSON.stringify({ status: "SUCCESS", conversation_id: "verify-conversation-1", response: "OK" })
-process.env.VERIFY_AGY_REPLY = good
-assert.equal((await run()).output.sessionID, "verify-conversation-1")
-const resume = { sessionID: "verify-conversation-1" }
-assert.equal((await run(resume)).output.sessionID, resume.sessionID)
-const before = invocations().length
-await assert.rejects(run({ ...resume, agent: "explore" }), /sessionID does not belong/)
-await assert.rejects(run(resume, { sessionID: "another-parent" }), /sessionID does not belong/)
-ctx.location.directory = scratch
-await assert.rejects(run(resume), /sessionID does not belong/)
-ctx.location.directory = work
-for (const sessionID of ["", "   ", "bad\0id"]) {
-  await assert.rejects(run({ sessionID }), /Invalid sessionID/)
-}
-await assert.rejects(run({ sessionID: "unknown" }), /sessionID does not belong/)
-assert.equal((await run({ agent: "pstack/poteto-agent", model: "provider/model" })).output.output, "NATIVE")
-assert.deepEqual(nativeCalls.map(({ agent, model }) => [agent, model]), [["pstack/poteto-agent", "provider/model"]])
-assert.equal(invocations().length, before, "A rejected or native call launched agy")
-for (const [agent, pinned] of [["general", "gemini-4-neon-medium"], ["explore", "gemini-4-hydrogen-medium"]]) {
-  assert.match((await run({ agent, model: "provider/model" })).content,
-    new RegExp(`Ran on ${pinned}\\. The requested model provider/model applies only when Antigravity is out of quota\\.`))
-  const { args } = invocations().at(-1)
-  assert.equal(args[args.indexOf("--model") + 1], pinned)
-}
-console.log("PASS ownership, invalid-input, native-route, and pinned-model checks at the agy process boundary")
+const stored = new Map()
+let quotaFailures = 0
+const conversations = { get: async (key) => stored.get(key), set: async (key, value) => stored.set(key, value) }
+const model = (route) => antigravityModel(route, { directory: work, conversations, quotaFailed: () => quotaFailures++ })
+const lines = (...events) => events.map((event) => (typeof event === "string" ? event : JSON.stringify(event))).join("\n") + "\n"
+const result = (fields) => ({ event: "result", result: { conversation_id: "verify-1", ...fields } })
 
-for (const [idx, prompt] of ["--version", "/agents"].entries()) {
-  process.env.VERIFY_AGY_REPLY = JSON.stringify({
-    status: "SUCCESS", conversation_id: `literal-prompt-${idx}`, response: "MODEL_REPLY",
+async function turn(route, prompt, { session = "ses_fixture", kind = "primary", history = [] } = {}) {
+  const { stream } = await model(route).doStream({
+    prompt: [...history, { role: "user", content: [{ type: "text", text: prompt }] }],
+    headers: { [SESSION_HEADER]: session, [KIND_HEADER]: kind },
   })
-  assert.equal((await run({ agent: "explore", prompt })).output.response, "MODEL_REPLY")
+  const parts = []
+  for await (const part of stream) parts.push(part)
+  return parts
+}
+const invocations = () => readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+const arg = (args, flag) => args[args.indexOf(flag) + 1]
+
+process.env.VERIFY_AGY_REPLY = lines(
+  "not json",
+  { event: "init", conversation_id: "verify-1" },
+  { event: "step_update", step_update: { conversation_id: "verify-1", step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { parameters: { Path: "a" }, output: "1 lines" } } },
+  { event: "step_update", step_update: { conversation_id: "verify-1", step_index: 2, state: "ACTIVE", step_type: "agent_response", text_delta: "OK" } },
+  result({ status: "SUCCESS", response: "OK", usage: { input_tokens: 3, output_tokens: 1 } }),
+)
+const parts = await turn("general", "Reply OK")
+assert.deepEqual(parts.map(({ type }) => type),
+  ["stream-start", "tool-call", "tool-result", "text-start", "text-delta", "text-end", "finish"].filter((type) => type !== "stream-start"))
+assert.equal(parts.find(({ type }) => type === "tool-call").providerExecuted, true)
+assert.equal(parts.at(-1).usage.inputTokens.total, 3)
+assert.equal(stored.get("ses_fixture"), "verify-1")
+await turn("general", "Again")
+assert.equal(arg(invocations().at(-1).args, "--conversation"), "verify-1")
+await turn("general", "Titles never resume", { kind: "title" })
+assert.ok(!invocations().at(-1).args.includes("--conversation"))
+const fresh = await turn("explore", "Next", {
+  session: "ses_moved",
+  history: [
+    { role: "user", content: [{ type: "text", text: "First" }] },
+    { role: "assistant", content: [{ type: "text", text: "Earlier answer" }] },
+  ],
+})
+assert.equal(fresh.at(-1).type, "finish")
+assert.equal(invocations().at(-1).args.at(-1), "--print=Delegated task:\nuser:\nFirst\n\nassistant:\nEarlier answer\n\nuser:\nNext")
+console.log("PASS streamed text, provider-executed tool rows, usage, and conversation resume")
+
+for (const [index, prompt] of ["--version", "/agents"].entries()) {
+  await turn("explore", prompt, { session: `literal-${index}` })
   const { args, cwd } = invocations().at(-1)
   assert.equal(cwd, work)
-  assert.ok(args.includes("--sandbox"))
-  assert.ok(args.includes("--disable-slash-commands"))
-  assert.ok(args.some((arg) => arg.startsWith("--print=") && arg.endsWith(`\n${prompt}`)))
+  assert.equal(arg(args, "--model"), "gemini-4-hydrogen-medium")
+  assert.ok(args.includes("--sandbox") && args.includes("--disable-slash-commands") && args.includes("--mode=accept-edits"))
+  assert.equal(args.at(-1), `--print=Delegated task:\n${prompt}`)
   assert.ok(!args.includes(prompt))
 }
-const pinned = { "opencode-general": "gemini-4-neon-medium", "opencode-explore": "gemini-4-hydrogen-medium" }
-for (const { args } of invocations()) {
-  assert.ok(args.includes("--mode=accept-edits"))
-  assert.equal(args[args.indexOf("--model") + 1], pinned[args[args.indexOf("--agent") + 1]])
-  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]),
-    {
-      toolPermission: "proceed-in-sandbox",
-      allowNonWorkspaceAccess: false,
-      permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
-    })
-}
-console.log("PASS prompt delivery and agent arguments at the agy process boundary")
+console.log("PASS prompt delivery and pinned arguments at the agy process boundary")
 
-for (const [reply, expected] of [
-  ["no JSON", /invalid JSON/],
-  ["null", /invalid JSON/],
-  ['{"status":"FAILED","error":"fixture failure"}', /did not succeed/],
-  ['{"status":"SUCCESS","response":" ","conversation_id":"verify-empty"}', /empty response/],
-  ['{"status":"SUCCESS","response":"OK"}', /without conversation_id/],
-  ['{"status":"SUCCESS","response":"OK","conversation_id":"bad\\u0000id"}', /invalid conversation_id/],
+for (const [reply, expected, exit] of [
+  [lines("no JSON"), /agy exited without a result/],
+  [lines(result({ status: "ERROR", error: "fixture failure" })), /Antigravity general: fixture failure/, 1],
+  [lines(result({ status: "SUCCESS", response: " ", denied_actions: [{ action: "write_file" }] })), /denied write_file/],
+  [lines(result({ status: "ERROR", error: "You have exhausted your quota on this model." })), /exhausted your quota/, 1],
+  ["", /agy exited with 1/, 1],
 ]) {
   process.env.VERIFY_AGY_REPLY = reply
-  await assert.rejects(run(), expected)
+  process.env.VERIFY_AGY_EXIT = String(exit ?? 0)
+  const failed = await turn("general", "Fail", { session: "ses_failure" })
+  const error = failed.find(({ type }) => type === "error")
+  assert.match(error?.error.message ?? "", expected)
+  assert.ok(!failed.some(({ type }) => type === "finish"))
 }
-process.env.VERIFY_AGY_REPLY = good
-process.env.VERIFY_AGY_EXIT = "1"
-await assert.rejects(run(), /subprocess failed/)
-assert.equal(owners.size, 3, "A failed reply got recorded")
-console.log("PASS nonzero exit and malformed, failed, or empty replies")
+assert.equal(quotaFailures, 1, "Only the quota failure cleared the quota reading")
+console.log("PASS nonzero exit and malformed, failed, denied, or empty replies")

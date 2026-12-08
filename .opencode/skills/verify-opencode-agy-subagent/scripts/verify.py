@@ -251,14 +251,44 @@ class Verification:
             )
         return events, tools
 
-    def delegate(self, step, agent, task, parent=None, session_id=None):
+    def idle(self, session_id, seconds=900):
+        wait_for(
+            lambda: session_id not in json.dumps(self.api("/api/session/active")),
+            f"Session {session_id} did not go idle",
+            seconds,
+        )
+
+    def child(self, step, parent, child_id):
+        """Wait for a delegated child session and return its record, final answer, and errors."""
+        self.idle(child_id)
+        self.idle(parent)
+        record = next(
+            item
+            for item in self.api(f"/api/session?parentID={parent}")
+            if item["id"] == child_id
+        )
+        messages = self.api(f"/api/session/{child_id}/context")
+        self.save(f"{step}-child", {"session": record, "messages": messages})
+        answers = [
+            "".join(
+                part["text"] for part in message["content"] if part["type"] == "text"
+            )
+            for message in messages
+            if message.get("type") == "assistant"
+        ]
+        errors = [
+            message["error"]["message"] for message in messages if message.get("error")
+        ]
+        return record, (answers or [""])[-1], errors
+
+    def delegate(self, step, agent, task, parent=None, session_id=None, failing=False):
         continuation = f" and sessionID {session_id}" if session_id else ""
         prompt = (
             f"Call the subagent tool once with agent {agent}{continuation}. "
             f"Pass the following delegated task verbatim. The parent must not use any other tool. "
             f"Report the tool result.\n\n{task}"
         )
-        _, tools = self.ask(step, prompt, parent)
+        events, tools = self.ask(step, prompt, parent)
         require(len(tools) == 1, f"{step}: expected exactly one tool call")
         event = tools[0]
         part = event["part"]
@@ -271,29 +301,39 @@ class Verification:
             state["status"] == "completed",
             f"{step}: {state.get('error', 'subagent failed')}",
         )
-        reply = re.fullmatch(
-            rf"Antigravity {agent} completed\.\nsessionID: (\S+)\n\n(.+)",
-            state["output"],
-            re.DOTALL,
-        )
-        require(reply, f"{step}: missing Antigravity conversation ID or reply")
+        started = re.search(r"sessionID: (ses_\w+)", state["output"])
+        require(started, f"{step}: the subagent did not start a child session")
+        child_id = started[1]
         if session_id:
             require(
-                state["input"].get("sessionID") == session_id
-                and reply[1] == session_id,
-                f"{step}: did not continue with the same ID",
+                child_id == session_id,
+                f"{step}: did not continue the same child session",
             )
-        return event["sessionID"], reply[1], reply[2]
+        record, answer, errors = self.child(step, event["sessionID"], child_id)
+        require(
+            record["agent"] == agent and record["model"]["providerID"] == "antigravity",
+            f"{step}: the child did not run {agent} on the Antigravity provider",
+        )
+        if failing:
+            require(errors, f"{step}: the child did not fail")
+            return event["sessionID"], child_id, "\n".join(errors)
+        require(not errors, f"{step}: {errors}")
+        require(answer.strip(), f"{step}: the child gave no answer")
+        return event["sessionID"], child_id, answer
 
     def discover(self, step):
-        agents = json.loads(self.cli(f"{step}-agents", "debug", "agents"))
+        agents = {
+            agent["id"]: agent
+            for agent in json.loads(self.cli(f"{step}-agents", "debug", "agents"))
+        }
+        require("build" in agents, "OpenCode agent registry did not load")
         require(
-            "build" in {agent["id"] for agent in agents},
-            "OpenCode agent registry did not load",
-        )
-        require(
-            not set(ROUTES) & {agent["id"] for agent in agents},
-            "A native replacement is enabled",
+            all(
+                agents.get(route, {}).get("model")
+                == {"providerID": "antigravity", "id": route}
+                for route in ROUTES
+            ),
+            "General and Explore do not run on the Antigravity provider",
         )
         require(
             SERVER in self.cli(f"{step}-plugins", "plugin", "list"),
@@ -362,8 +402,7 @@ class Verification:
                 "--input-type=module",
                 "-e",
                 "const { agyArgs } = await import(process.argv[1]);"
-                "console.log(JSON.stringify(agyArgs(process.argv[2],"
-                " { prompt: process.argv[3], format: 'stream-json' })))",
+                "console.log(JSON.stringify(agyArgs(process.argv[2], { prompt: process.argv[3] })))",
                 str(self.work / f".opencode/plugins/{SERVER}/run-agy.mjs"),
                 agent,
                 prompt,
@@ -590,6 +629,10 @@ class Verification:
             expected_error="Permission denied: subagent",
             auto=True,
         )
+        require(
+            not self.api(f"/api/session?parentID={denied}"),
+            "A denied delegation started a child session",
+        )
         asked = self.session("Verification: ask", [{**subagent_rule, "effect": "ask"}])
         self.api(
             f"/api/session/{asked}/prompt",
@@ -617,25 +660,14 @@ class Verification:
                 f"/api/session/{asked}/permission/{request['id']}/reply",
                 {"decision": "once"},
             )
-            path = f"/api/session/{asked}/context"
-
-            def approved():
-                messages = self.api(path)
-                return (
-                    messages
-                    if any(
-                        tool["name"] == "subagent"
-                        and tool["state"]["status"] == "completed"
-                        and "VERIFY_READ_ONLY_C31"
-                        in json.dumps(tool["state"].get("content"))
-                        for tool in message_tools(messages)
-                    )
-                    else None
-                )
-
-            self.save(
-                "permission-approved",
-                wait_for(approved, "Approved delegation did not produce a reply"),
+            child = wait_for(
+                lambda: self.api(f"/api/session?parentID={asked}"),
+                "Approved delegation did not start a child session",
+            )[0]
+            _, answer, errors = self.child("permission-approved", asked, child["id"])
+            require(
+                not errors and "VERIFY_READ_ONLY_C31" in answer,
+                "Approved delegation did not produce a reply",
             )
         finally:
             self.api(f"/api/session/{asked}/interrupt", method="POST")
@@ -651,31 +683,32 @@ class Verification:
                 f"{name}: no subagent tool call",
             )
             state = tools[0]["part"]["state"]
+            started = re.search(r"sessionID: (ses_\w+)", state.get("output") or "")
             require(
                 state["input"].get("prompt") == prompt
                 and state["status"] == "completed"
-                and "sessionID: " in state["output"],
-                f"{name}: literal prompt did not produce an Antigravity conversation",
+                and started,
+                f"{name}: literal prompt did not start a child session",
             )
+            _, answer, errors = self.child(f"literal-{name}", tools[0]["sessionID"], started[1])
+            require(not errors and answer.strip(), f"{name}: Antigravity did not answer: {errors}")
 
     def fallback(self):
         (self.work / ".agents/agents/opencode-explore").rename(
             self.base / "withheld-explore"
         )
         with self.server("missing-profile"):
-            self.ask(
-                "missing-profile",
-                "Call subagent once with agent explore and prompt VERIFY_MISSING. "
-                "Stop if it fails.",
-                expected_error="Antigravity explore subprocess failed",
+            _, _, errors = self.delegate(
+                "missing-profile", "explore", "Reply VERIFY_MISSING.", failing=True
             )
+            require("Antigravity explore" in errors, "The missing profile did not fail the child")
         (self.work / f".opencode/plugins/{SERVER}").rename(
             self.base / "withheld-bridge"
         )
         config_path = self.work / "opencode.jsonc"
         sources = json.loads(
             self.command(
-                "missing-bridge-config", "opencode", "debug", "config", "--standalone"
+                "rollback-config", "opencode", "debug", "config", "--standalone"
             )
         )
         config = next(
@@ -690,24 +723,22 @@ class Verification:
         require(config is not None, "OpenCode did not load the project config")
         config.pop("plugins", None)
         config_path.write_text(json.dumps(config))
-        with self.server("missing-bridge"):
-            agents = json.loads(self.cli("missing-bridge-agents", "debug", "agents"))
-            require(
-                not set(ROUTES) & {agent["id"] for agent in agents},
-                "Native agents reappeared",
-            )
-            require(
-                SERVER not in self.cli("missing-bridge-plugins", "plugin", "list"),
-                "Bridge still listed",
-            )
-        for agent in ROUTES:
-            config.get("agents", {}).pop(agent, None)
-        config_path.write_text(json.dumps(config))
         with self.server("rollback"):
-            agents = json.loads(self.cli("rollback-agents", "debug", "agents"))
+            agents = {
+                agent["id"]: agent
+                for agent in json.loads(self.cli("rollback-agents", "debug", "agents"))
+            }
             require(
-                set(ROUTES) <= {agent["id"] for agent in agents},
-                "Rollback did not restore both native agents",
+                all(
+                    route in agents
+                    and (agents[route].get("model") or {}).get("providerID") != "antigravity"
+                    for route in ROUTES
+                ),
+                "Rollback did not restore OpenCode's own General and Explore",
+            )
+            require(
+                SERVER not in self.cli("rollback-plugins", "plugin", "list"),
+                "Bridge still listed",
             )
 
     def boundary(self):
@@ -741,6 +772,7 @@ class Verification:
             )
             return int(match[1]) if match else None
 
+        child = None
         try:
             shell_pid = wait_for(
                 lambda: running_shell() if (self.work / running).exists() else None,
@@ -748,21 +780,17 @@ class Verification:
             )
             self.save("cancel-running-process", {"pid": shell_pid, "command": shell})
         finally:
-            interrupt = self.api(f"/api/session/{parent}/interrupt", method="POST")
-            self.save("interrupt", interrupt)
-        require(interrupt.get("interrupted"), "OpenCode did not interrupt the session")
+            children = self.api(f"/api/session?parentID={parent}")
+            if children:
+                child = children[0]["id"]
+                # The Subagents tab interrupts the child session itself.
+                interrupt = self.api(f"/api/session/{child}/interrupt", method="POST")
+                self.save("interrupt", interrupt)
+        require(child and interrupt.get("interrupted"), "OpenCode did not interrupt the child session")
         # Wait out the marker's scheduled write so a surviving child cannot pass.
         time.sleep(17)
-        messages = self.api(f"/api/session/{parent}/context")
+        messages = self.api(f"/api/session/{child}/context")
         self.save("cancel-context", messages)
-        tools = message_tools(messages)
-        require(
-            any(
-                tool["name"] == "subagent" and tool["state"]["status"] != "completed"
-                for tool in tools
-            ),
-            "No interrupted subagent call was recorded",
-        )
         state = {
             "server_alive": server.poll() is None,
             "started": (self.work / running).read_text(),
@@ -780,16 +808,6 @@ class Verification:
             },
             "Delegated command survived cancellation or the server went down",
         )
-
-
-def message_tools(messages):
-    return [
-        part
-        for message in messages
-        if message.get("type") == "assistant"
-        for part in message.get("content", [])
-        if part.get("type") == "tool"
-    ]
 
 
 def completed_steps(events):

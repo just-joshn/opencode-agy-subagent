@@ -86,10 +86,11 @@ async function startScriptedModel(script) {
   }
 }
 
-// The parent model delegates whatever the latest user turn names, then reports the tool result.
+
+// The parent model delegates whatever the latest user turn names, then acknowledges every later turn.
 function delegateFromPrompt(chat) {
   const last = chat.messages.at(-1)
-  if (last.role === "tool") return { text: `PARENT_DONE ${text(last.content)}` }
+  if (last.role !== "user") return { text: "PARENT_DONE" }
   const route = text(last.content).match(/ROUTE_PROBE (\S+)(?: (?!model=)(\S+))?(?: model=(\S+))?/)
   if (!route) return undefined
   const [, agent, sessionID, model] = route
@@ -113,18 +114,19 @@ const args = process.argv.slice(2)
 fs.appendFileSync(process.env.FAKE_AGY_CALLS, JSON.stringify({ args, cwd: process.cwd(), tty: process.stdin.isTTY ?? false }) + "\\n")
 const agent = args[args.indexOf("--agent") + 1]
 const exhausted = fs.existsSync("quota-exhausted")
+const emit = (event) => process.stdout.write(JSON.stringify(event) + "\\n")
 if (args[0] === "usage") {
-  process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{
+  emit({ status: "SUCCESS", command: { name: "usage", data: { groups: [{
     name: "Gemini Models",
     buckets: [
       { name: "Weekly Limit Remaining", remaining_fraction: 0.5, reset_time: "2026-12-15T00:00:00Z" },
       { name: "Five Hour Limit Remaining", remaining_fraction: exhausted ? 0 : 0.5, reset_time: "2026-12-09T05:00:00Z" },
     ],
-  }] } } }))
+  }] } } })
   return
 }
 if (exhausted) {
-  process.stdout.write(JSON.stringify({ status: "ERROR", error: "You have exhausted your quota on this model." }))
+  emit({ event: "result", result: { status: "ERROR", error: "You have exhausted your quota on this model." } })
   process.exitCode = 1
   return
 }
@@ -140,7 +142,12 @@ if (fs.existsSync("lifecycle-mode")) {
 }
 const resumed = args.indexOf("--conversation")
 const conversation_id = resumed === -1 ? agent + "-conversation" : args[resumed + 1]
-process.stdout.write(JSON.stringify({ status: "SUCCESS", conversation_id, response: "AGY_REPLY " + agent }))
+const step = (step_index, fields) => emit({ event: "step_update", step_update: { conversation_id, step_index, ...fields } })
+emit({ event: "init", conversation_id, init: { model: args[args.indexOf("--model") + 1], agent } })
+step(1, { state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { parameters: { Path: "notes/target.txt" }, output: "2 lines" } })
+step(2, { state: "ACTIVE", step_type: "agent_response", text_delta: "AGY_REPLY " })
+step(2, { state: "ACTIVE", step_type: "agent_response", text_delta: agent })
+emit({ event: "result", result: { conversation_id, status: "SUCCESS", response: "AGY_REPLY " + agent, usage: { input_tokens: 5, output_tokens: 3 } } })
 `
 
 let root
@@ -207,6 +214,7 @@ before(async () => {
     policies: [
       { action: "provider.use", resource: "*", effect: "deny" },
       { action: "provider.use", resource: "scripted", effect: "allow" },
+      { action: "provider.use", resource: "antigravity", effect: "allow" },
     ],
     agents: {
       "fixture-helper": { mode: "subagent", description: "Fixture subagent from another plugin" },
@@ -255,6 +263,32 @@ after(async () => {
   if (root) await rm(root, { recursive: true, force: true })
 })
 
+const calls = async () => (await readFile(agyCalls, "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
+  .map((line) => JSON.parse(line)).filter(({ args }) => args[0] !== "usage")
+const arg = (args, flag) => args[args.indexOf(flag) + 1]
+const idle = async (sessionID) => !JSON.stringify(await api("/api/session/active")).includes(sessionID)
+const toolParts = (messages) => messages.flatMap((message) => (message.content ?? []).filter((part) => part.type === "tool"))
+const texts = (messages) => messages.filter(({ type }) => type === "assistant")
+  .flatMap((message) => message.content.filter((part) => part.type === "text").map((part) => part.text))
+
+// Prompts the parent through the server, as the TUI does, and waits for the delegated child session to finish.
+async function delegate(prompt, parent) {
+  parent ??= (await api("/api/session", { method: "POST", body: JSON.stringify({ title: "Route parent" }) })).id
+  const before = toolParts(await api(`/api/session/${parent}/context`)).length
+  await api(`/api/session/${parent}/prompt`, { method: "POST", body: JSON.stringify({ text: prompt }) })
+  const tool = await until(async () => {
+    const parts = toolParts(await api(`/api/session/${parent}/context`)).slice(before)
+    return parts.find(({ name, state }) => name === "subagent" && ["completed", "error"].includes(state.status))
+  }, "subagent call")
+  const output = text(tool.state.content)
+  const childID = output.match(/sessionID: (ses_\w+)/)?.[1]
+  if (childID) await until(() => idle(childID), "child idle")
+  await until(() => idle(parent), "parent idle")
+  const child = childID && (await api(`/api/session?parentID=${parent}`)).find(({ id }) => id === childID)
+  const messages = childID ? await api(`/api/session/${childID}/context`) : []
+  return { parent, tool, output, child, messages, errors: messages.flatMap(({ error }) => (error ? [error.message] : [])) }
+}
+
 test("the tarball ships the project layout and nothing internal", () => {
   for (const file of [
     "package.json",
@@ -263,6 +297,7 @@ test("the tarball ships the project layout and nothing internal", () => {
     "CHANGELOG.md",
     "opencode.jsonc",
     ".opencode/plugins/antigravity-subagents/index.js",
+    ".opencode/plugins/antigravity-subagents/language-model.mjs",
     ".opencode/plugins/antigravity-subagents/run-agy.mjs",
     ".agents/agents/opencode-general/agent.md",
     ".agents/agents/opencode-explore/agent.md",
@@ -277,129 +312,80 @@ test("the tarball ships the project layout and nothing internal", () => {
   assert.deepEqual(leaked, [])
 })
 
-test("pinned OpenCode 2.4.5 loads the project plugin and hides native General and Explore", async () => {
+test("pinned OpenCode 2.4.5 runs General and Explore on the Antigravity provider", async () => {
   const { stdout: version } = await run(opencode, ["--version"])
   assert.equal(version.trim(), "opencode v2.4.5")
   await until(async () =>
     (await api("/api/plugin")).find(({ id }) => id === "antigravity-subagents")?.state.status === "active", "plugin active")
-  const agents = JSON.parse((await cli("debug", "agents")).stdout).map(({ id }) => id)
-  assert.ok(agents.includes("build"), agents.join(","))
-  assert.ok(!agents.includes("general") && !agents.includes("explore"), agents.join(","))
+  const agents = Object.fromEntries(JSON.parse((await cli("debug", "agents")).stdout).map((agent) => [agent.id, agent]))
+  assert.deepEqual(agents.general.model, { providerID: "antigravity", id: "general" })
+  assert.deepEqual(agents.explore.model, { providerID: "antigravity", id: "explore" })
+  assert.equal(agents["opencode-fallback/general"].hidden, true)
+  assert.equal(agents["opencode-fallback/explore"].model, undefined)
   assert.match((await cli("plugin", "list")).stdout, /antigravity-subagents/)
 })
 
-async function ask(prompt, session) {
-  const { stdout } = await cli("run", "--archived", "--format", "json", "--model", "scripted/test",
-    ...(session ? ["--session", session] : []), prompt)
-  const events = stdout.trim().split("\n").map((line) => JSON.parse(line))
-  assert.deepEqual(events.filter(({ type }) => type === "error"), [])
-  const tools = events.filter(({ type }) => type === "tool_use")
-  assert.equal(tools.length, 1, stdout)
-  return { sessionID: tools[0].sessionID, part: tools[0].part }
-}
+test("delegations run as native child sessions that resume their Antigravity conversation", async () => {
+  const explore = await delegate("ROUTE_PROBE explore")
+  assert.equal(explore.tool.state.status, "completed", explore.tool.state.error)
+  assert.deepEqual(explore.errors, [])
+  assert.equal(explore.child.agent, "explore")
+  assert.equal(`${explore.child.model.providerID}/${explore.child.model.id}`, "antigravity/explore")
+  assert.deepEqual(texts(explore.messages), ["AGY_REPLY opencode-explore"])
+  const [row] = toolParts(explore.messages)
+  assert.equal(row.name, "read_file")
+  assert.equal(row.state.status, "completed")
+  assert.ok(model.requests.some((chat) => text(chat.messages.at(-1).content).includes(
+    `<background-result kind="subagent" sessionID="${explore.child.id}" state="completed"`)))
 
-const calls = async () => (await readFile(agyCalls, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+  const [first] = await calls()
+  assert.equal(first.cwd, project)
+  assert.equal(first.tty, false)
+  assert.equal(arg(first.args, "--agent"), "opencode-explore")
+  assert.equal(arg(first.args, "--model"), "gemini-4-hydrogen-medium")
+  assert.equal(arg(first.args, "--output-format"), "stream-json")
+  assert.ok(first.args.includes("--sandbox") && first.args.includes("--disable-slash-commands"))
+  assert.ok(first.args.includes("--mode=accept-edits") && !first.args.includes("--conversation"))
+  assert.deepEqual(JSON.parse(arg(first.args, "--settings")), {
+    toolPermission: "proceed-in-sandbox",
+    allowNonWorkspaceAccess: false,
+    permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
+  })
+  assert.match(first.args.at(-1), /^--print=Delegated task:\n.*Find ROUTE_TARGET for explore$/s)
 
-test("headless subagent calls route to agy and continue the same conversation", async () => {
-  const first = await ask("ROUTE_PROBE explore")
-  assert.equal(first.part.tool, "subagent")
-  assert.equal(first.part.state.status, "completed", first.part.state.error)
-  assert.equal(first.part.state.output, "Antigravity explore completed.\nsessionID: opencode-explore-conversation\n\nAGY_REPLY opencode-explore")
-
-  const [explore] = await calls()
-  assert.equal(explore.cwd, project)
-  assert.equal(explore.tty, false)
-  assert.equal(explore.args[explore.args.indexOf("--agent") + 1], "opencode-explore")
-  assert.equal(explore.args[explore.args.indexOf("--model") + 1], "gemini-4-hydrogen-medium")
-  assert.ok(explore.args.includes("--sandbox") && explore.args.includes("--disable-slash-commands"))
-  assert.ok(explore.args.includes("--mode=accept-edits") && !explore.args.includes("--conversation"))
-  assert.deepEqual(JSON.parse(explore.args[explore.args.indexOf("--settings") + 1]),
-    {
-      toolPermission: "proceed-in-sandbox",
-      allowNonWorkspaceAccess: false,
-      permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
-    })
-  assert.ok(explore.args.includes("--print=Delegated task:\nFind ROUTE_TARGET for explore"))
-
-  const next = await ask("ROUTE_PROBE explore opencode-explore-conversation", first.sessionID)
-  assert.equal(next.sessionID, first.sessionID)
-  assert.equal(next.part.state.status, "completed", next.part.state.error)
-  assert.match(next.part.state.output, /^Antigravity explore completed\.\nsessionID: opencode-explore-conversation\n/)
+  const next = await delegate(`ROUTE_PROBE explore ${explore.child.id}`, explore.parent)
+  assert.equal(next.child.id, explore.child.id)
+  assert.deepEqual(next.errors, [])
   const resumed = (await calls()).at(-1)
-  assert.equal(resumed.args[resumed.args.indexOf("--conversation") + 1], "opencode-explore-conversation")
+  assert.equal(arg(resumed.args, "--conversation"), "opencode-explore-conversation")
+  assert.equal(resumed.args.at(-1), "--print=Delegated task:\nFind ROUTE_TARGET for explore")
 
-  const general = await ask("ROUTE_PROBE general")
-  assert.equal(general.part.state.status, "completed", general.part.state.error)
+  const general = await delegate("ROUTE_PROBE general")
+  assert.equal(general.child.agent, "general")
   const generalArgs = (await calls()).at(-1).args
-  assert.ok(generalArgs.includes("--mode=accept-edits"))
-  assert.equal(generalArgs[generalArgs.indexOf("--model") + 1], "gemini-4-neon-medium")
-  assert.equal(generalArgs.filter((arg) => arg === "--model" || arg.startsWith("--model=")).length, 1)
-  assert.equal((await calls()).length, 3)
+  assert.equal(arg(generalArgs, "--model"), "gemini-4-neon-medium")
+  assert.equal(generalArgs.filter((value) => value === "--model").length, 1)
 })
 
 test("other subagents keep OpenCode's native child sessions", async () => {
   const before = (await calls()).length
-  const helper = await ask("ROUTE_PROBE fixture-helper")
-  assert.equal(helper.part.state.status, "completed", helper.part.state.error)
-  const child = helper.part.state.output.match(/sessionID: (ses_\w+)/)?.[1]
-  assert.ok(child, helper.part.state.output)
-  const children = await api(`/api/session?parentID=${helper.sessionID}`)
-  assert.deepEqual(children.map(({ id }) => id), [child])
+  const helper = await delegate("ROUTE_PROBE fixture-helper")
+  assert.equal(helper.child.agent, "fixture-helper")
   assert.equal((await calls()).length, before)
-
   const offered = model.requests.at(-1).tools.find((entry) => entry.function.name === "subagent").function
   assert.match(offered.description, /- fixture-helper: Fixture subagent from another plugin/)
+  assert.match(offered.description, /- general: Runs in Antigravity CLI on gemini-4-neon-medium\./)
 })
 
 test("Antigravity runs its pinned model and says a passed model was not used", async () => {
-  const general = await ask("ROUTE_PROBE general model=scripted/test")
-  assert.equal(general.part.state.status, "completed", general.part.state.error)
-  assert.match(general.part.state.output,
-    /Ran on gemini-4-neon-medium\. The requested model scripted\/test applies only when Antigravity is out of quota\./)
-  const { args } = (await calls()).at(-1)
-  assert.equal(args[args.indexOf("--model") + 1], "gemini-4-neon-medium")
-  assert.ok(!args.includes("scripted/test"))
+  const general = await delegate("ROUTE_PROBE general model=scripted/alt")
+  assert.match(general.output,
+    /^general runs on Antigravity gemini-4-neon-medium\. The requested model scripted\/alt applies only when Antigravity is out of quota\./)
+  assert.equal(`${general.child.model.providerID}/${general.child.model.id}`, "antigravity/general")
+  assert.equal(arg((await calls()).at(-1).args, "--model"), "gemini-4-neon-medium")
 })
 
-test("out of Antigravity quota, General and Explore run in OpenCode on the caller's or parent's model", async () => {
-  const healthy = await ask("ROUTE_PROBE general")
-  assert.equal(healthy.part.state.status, "completed", healthy.part.state.error)
-  await writeFile(path.join(project, "quota-exhausted"), "")
-  try {
-    const inherited = await ask("ROUTE_PROBE general")
-    assert.equal(inherited.part.state.status, "completed", inherited.part.state.error)
-    const notice = inherited.part.state.output
-    assert.match(notice, /^Antigravity general was not used: its Gemini Models quota \(Five Hour Limit Remaining\) is exhausted until 2026-12-09T05:00:00Z\./)
-    assert.match(notice, /This task runs as an OpenCode general subagent on scripted\/test instead\./)
-    assert.match(notice, /Tell the user that Antigravity was out of quota/)
-    const child = notice.match(/sessionID: (ses_\w+)/)[1]
-    const [session] = await api(`/api/session?parentID=${inherited.sessionID}`)
-    assert.equal(session.id, child)
-    assert.equal(session.agent, "opencode-fallback/general")
-    assert.equal(`${session.model.providerID}/${session.model.id}`, "scripted/test")
-
-    const requested = await ask("ROUTE_PROBE explore model=scripted/alt")
-    assert.equal(requested.part.state.status, "completed", requested.part.state.error)
-    assert.match(requested.part.state.output, /OpenCode explore subagent on scripted\/alt instead/)
-    const [explore] = await api(`/api/session?parentID=${requested.sessionID}`)
-    assert.equal(explore.agent, "opencode-fallback/explore")
-    assert.equal(`${explore.model.providerID}/${explore.model.id}`, "scripted/alt")
-
-    const before = (await calls()).length
-    const continued = await ask(`ROUTE_PROBE general ${child}`, inherited.sessionID)
-    assert.equal(continued.part.state.status, "completed", continued.part.state.error)
-    assert.match(continued.part.state.output, new RegExp(`sessionID: ${child}`))
-    assert.equal((await calls()).length, before, "A fallback continuation launched agy")
-
-    const stranded = await ask("ROUTE_PROBE general opencode-general-conversation", healthy.sessionID)
-    assert.equal(stranded.part.state.status, "error")
-    assert.match(stranded.part.state.error, /cannot continue conversation opencode-general-conversation: .*Omit sessionID/)
-  } finally {
-    await rm(path.join(project, "quota-exhausted"))
-  }
-})
-
-test("packaged boundary checks reject bad input and replies before or after agy", async () => {
+test("packaged boundary checks reject bad replies and pass prompts as text", async () => {
   const { stdout } = await run(process.execPath, [path.join(project, boundary), root], {
     cwd: project,
     env: { PATH: process.env.PATH, HOME: env.HOME },
@@ -408,48 +394,88 @@ test("packaged boundary checks reject bad input and replies before or after agy"
   assert.equal(stdout.match(/^PASS /gm)?.length, 3, stdout)
 })
 
-test("a nonzero agy exit stops its detached worker", async () => {
+test("a nonzero agy exit fails the child and stops its detached worker", async () => {
   await writeFile(path.join(project, "lifecycle-mode"), "failure")
-  const sibling = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], {
-    detached: true,
-    cwd: project,
-    env,
-    stdio: "ignore",
-  })
-  const siblingExit = once(sibling, "exit")
-  const { stdout } = await cli("run", "--archived", "--format", "json", "--model", "scripted/test", "ROUTE_PROBE general")
-  assert.match(stdout, /Antigravity general subprocess failed: agy exited with 7/)
-  await delay(2600)
-  await assert.rejects(readFile(path.join(project, "late-failure")), { code: "ENOENT" })
-  assert.deepEqual(await siblingExit, [0, null])
+  try {
+    const sibling = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], {
+      detached: true,
+      cwd: project,
+      env,
+      stdio: "ignore",
+    })
+    const siblingExit = once(sibling, "exit")
+    const failed = await delegate("ROUTE_PROBE general")
+    assert.match(failed.errors.join("\n"), /Antigravity general: agy exited with 7/)
+    await delay(2600)
+    await assert.rejects(readFile(path.join(project, "late-failure")), { code: "ENOENT" })
+    assert.deepEqual(await siblingExit, [0, null])
+  } finally {
+    await rm(path.join(project, "lifecycle-mode"))
+  }
 })
 
-test("an interrupt stops a detached worker whose agy parent already exited", async () => {
+test("interrupting the child stops a detached worker whose agy parent already exited", async () => {
   await writeFile(path.join(project, "lifecycle-mode"), "interrupt")
-  const parent = await api("/api/session", {
-    method: "POST",
-    body: JSON.stringify({ title: "Interrupt fixture" }),
-  })
-  const pending = cli("run", "--archived", "--format", "json", "--model", "scripted/test",
-    "--session", parent.id, "ROUTE_PROBE general").catch((error) => error)
-  const agyPid = Number(await until(() => readFile(path.join(project, "agy-pid-interrupt"), "utf8"), "agy PID"))
-  await until(async () => {
-    try {
-      process.kill(agyPid, 0)
-      return false
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error
-      return true
-    }
-  }, "agy exit")
-  const result = await api(`/api/session/${parent.id}/interrupt`, { method: "POST" })
-  assert.equal(result.interrupted, true)
-  assert.doesNotMatch((await pending).stdout, /Antigravity general completed/)
-  await delay(2600)
-  await assert.rejects(readFile(path.join(project, "late-interrupt")), { code: "ENOENT" })
+  try {
+    const parent = (await api("/api/session", { method: "POST", body: JSON.stringify({ title: "Interrupt fixture" }) })).id
+    await api(`/api/session/${parent}/prompt`, { method: "POST", body: JSON.stringify({ text: "ROUTE_PROBE general" }) })
+    const agyPid = Number(await until(() => readFile(path.join(project, "agy-pid-interrupt"), "utf8"), "agy PID"))
+    await until(async () => {
+      try {
+        process.kill(agyPid, 0)
+        return false
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error
+        return true
+      }
+    }, "agy exit")
+    const [child] = await api(`/api/session?parentID=${parent}`)
+    assert.equal((await api(`/api/session/${child.id}/interrupt`, { method: "POST" })).interrupted, true)
+    await until(() => idle(child.id), "child idle")
+    assert.doesNotMatch(texts(await api(`/api/session/${child.id}/context`)).join("\n"), /AGY_REPLY/)
+    await delay(2600)
+    await assert.rejects(readFile(path.join(project, "late-interrupt")), { code: "ENOENT" })
+  } finally {
+    await rm(path.join(project, "lifecycle-mode"))
+  }
 })
 
-test("packed rollback verification accepts comments and trailing commas in JSONC", async () => {
+// Runs after the other Antigravity journeys: the plugin remembers an exhausted quota until it resets.
+test("out of Antigravity quota, General and Explore run in OpenCode on the caller's or parent's model", async () => {
+  const healthy = await delegate("ROUTE_PROBE general")
+  assert.deepEqual(healthy.errors, [])
+  await writeFile(path.join(project, "quota-exhausted"), "")
+  try {
+    // A healthy quota reading is reused for a minute, so a failed Antigravity turn has to clear it.
+    const failed = await delegate("ROUTE_PROBE general")
+    assert.match(failed.errors.join("\n"), /Antigravity general: You have exhausted your quota/)
+
+    const before = (await calls()).length
+    const inherited = await delegate("ROUTE_PROBE general")
+    assert.match(inherited.output,
+      /^Antigravity general was not used: its Gemini Models quota \(Five Hour Limit Remaining\) is exhausted until 2026-12-09T05:00:00Z\. This task runs as an OpenCode general subagent on scripted\/test instead\. Tell the user/)
+    assert.equal(inherited.child.agent, "opencode-fallback/general")
+    assert.equal(`${inherited.child.model.providerID}/${inherited.child.model.id}`, "scripted/test")
+    assert.deepEqual(inherited.errors, [])
+
+    const requested = await delegate("ROUTE_PROBE explore model=scripted/alt")
+    assert.match(requested.output, /OpenCode explore subagent on scripted\/alt instead/)
+    assert.equal(requested.child.agent, "opencode-fallback/explore")
+    assert.equal(`${requested.child.model.providerID}/${requested.child.model.id}`, "scripted/alt")
+
+    // The Antigravity child's transcript, tool rows included, moves to OpenCode with it.
+    const moved = await delegate(`ROUTE_PROBE general ${healthy.child.id}`, healthy.parent)
+    assert.equal(moved.child.id, healthy.child.id)
+    assert.equal(moved.child.agent, "opencode-fallback/general")
+    assert.equal(`${moved.child.model.providerID}/${moved.child.model.id}`, "scripted/test")
+    assert.deepEqual(moved.errors, [])
+    assert.equal((await calls()).length, before, "A fallback launched agy")
+  } finally {
+    await rm(path.join(project, "quota-exhausted"))
+  }
+})
+
+test("removing the plugin restores OpenCode's own General and Explore, including from JSONC", async () => {
   const scratch = path.join(root, "rollback-fixture")
   const evidence = path.join(root, "rollback-evidence")
   await mkdir(scratch)
@@ -464,21 +490,18 @@ run = Verification(Path(scratch), Path(evidence), "scripted/test")
 config = run.work / "opencode.jsonc"
 settings = config.read_text().rstrip()
 config.write_text("// project settings\\n" + settings[:-1].rstrip() + ",\\n}\\n")
-run.ask = lambda *args, **kwargs: None
+run.delegate = lambda *args, **kwargs: (None, None, "Antigravity explore: unknown agent")
 run.fallback()
   `, path.join(project, verifier), scratch, evidence], {
     cwd: project,
     env: { ...env, PATH: `${path.dirname(opencode)}${path.delimiter}${env.PATH}` },
     timeout: 60_000,
   })
-  const agents = async (step) => {
-    const recorded = JSON.parse(await readFile(path.join(evidence, `${step}-agents.json`), "utf8"))
-    return JSON.parse(recorded.stdout).map(({ id }) => id)
-  }
-  const missingBridge = await agents("missing-bridge")
-  assert.ok(!missingBridge.includes("general") && !missingBridge.includes("explore"))
-  const rollback = await agents("rollback")
-  assert.ok(rollback.includes("general") && rollback.includes("explore"))
+  const recorded = JSON.parse(await readFile(path.join(evidence, "rollback-agents.json"), "utf8"))
+  const agents = Object.fromEntries(JSON.parse(recorded.stdout).map((agent) => [agent.id, agent]))
+  assert.ok(agents.general && agents.explore)
+  assert.notEqual(agents.general.model?.providerID, "antigravity")
+  assert.equal(agents["opencode-fallback/general"], undefined)
 })
 
 test("the packaged search MCP finds visible workspace text with rg", async () => {
