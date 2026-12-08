@@ -4,12 +4,20 @@ Run OpenCode's `general` and `explore` delegations through Antigravity CLI. Open
 
 ## Use in a project
 
-1. Put OpenCode `2.4.5`, Antigravity CLI `1.5.25`, Node.js, and ripgrep (`rg`) on your `PATH`. Sign in to Antigravity with `agy`.
+1. Put OpenCode `2.4.5`, Antigravity CLI `1.5.26`, Node.js, and ripgrep (`rg`) on your `PATH`. Sign in to Antigravity with `agy`.
 2. Copy `.agents/agents/opencode-general/`, `.agents/agents/opencode-explore/`, `.agents/plugins/local-search/`, and `.opencode/plugins/antigravity-subagents/` into the same paths in your project. Merge the entries in [`opencode.jsonc`](opencode.jsonc) into your project config.
 3. From your project, run `opencode debug agents` to initialize the project on the OpenCode service. Verify that `general` and `explore` are absent. Then run `opencode plugin list` and look for `antigravity-subagents`.
 4. Run `agy -p /agents` and look for `opencode-general` and `opencode-explore`.
 
 General can edit workspace files. Explore has no file-editing or shell tools. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent. The project config disables both native agents.
+
+Each delegation runs with session-only Antigravity settings, whatever your saved Antigravity permission preset. Reads and writes outside the workspace are denied, and Antigravity's protection for sensitive files such as `.env` stays on. A denied action makes the delegation fail with the denied tool named.
+
+General always runs `gemini-4-neon-medium` and Explore always runs `gemini-4-hydrogen-medium` in Antigravity. The bridge passes the model on every call, so neither your saved Antigravity model nor a `model` field in the `subagent` call changes it. Changing either model takes a plugin update. When a call includes `model`, the result says that Antigravity ran its own model instead.
+
+If an Antigravity call fails and `agy usage` shows the Gemini quota at 0%, the task runs as an OpenCode subagent instead. It uses the `model` from the `subagent` call when one is given, and the parent session's model and variant otherwise. The OpenCode subagent is a hidden copy of OpenCode's own General or Explore. The tool result starts with a notice that names the exhausted limit, its reset time, and the model used, and asks the parent agent to tell you. Continuing that session stays in OpenCode. An Antigravity conversation cannot continue in OpenCode, so continuing one while out of quota fails with that explanation. Other failures, such as a denied action, stay errors.
+
+Other subagents, including agents from other plugins, still run as OpenCode child sessions. A General or Explore delegation creates no OpenCode child session. Its transcript stays in Antigravity under the returned conversation ID.
 
 ## Release
 

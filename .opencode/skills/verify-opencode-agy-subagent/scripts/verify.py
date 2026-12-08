@@ -312,8 +312,8 @@ class Verification:
             "Expected OpenCode 2.4.5",
         )
         require(
-            self.command("agy-version", "agy", "--version").strip() == "1.5.25",
-            "Expected Antigravity CLI 1.5.25",
+            self.command("agy-version", "agy", "--version").strip() == "1.5.26",
+            "Expected Antigravity CLI 1.5.26",
         )
         for tool in ("node", "rg"):
             self.command(f"{tool}-version", tool, "--version")

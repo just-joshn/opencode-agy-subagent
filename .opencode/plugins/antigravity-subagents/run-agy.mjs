@@ -5,6 +5,46 @@ const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 const WINDOWS = process.platform === "win32"
 const RUN_OWNER = "OPENCODE_AGY_RUN"
 
+// Each route runs one Antigravity model. Only a plugin update changes it.
+export const ROUTES = {
+  general: { model: "gemini-4-neon-medium", quota: "Gemini Models", fallback: "opencode-fallback/general" },
+  explore: { model: "gemini-4-hydrogen-medium", quota: "Gemini Models", fallback: "opencode-fallback/explore" },
+}
+
+// Session-only settings that override the user's saved Antigravity permission preset.
+const SETTINGS = JSON.stringify({
+  toolPermission: "proceed-in-sandbox",
+  allowNonWorkspaceAccess: false,
+  permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
+})
+
+export function agyArgs(agent, { prompt, sessionID, format = "json" }) {
+  return [
+    "--agent", `opencode-${agent}`,
+    "--model", ROUTES[agent].model,
+    "--output-format", format,
+    "--print-timeout", "15m",
+    "--sandbox",
+    "--disable-slash-commands",
+    // The default auto mode reads outside the workspace without asking.
+    "--mode=accept-edits",
+    "--settings", SETTINGS,
+    ...(sessionID === undefined ? [] : ["--conversation", sessionID]),
+    `--print=Delegated task:\n${prompt}`,
+  ]
+}
+
+/** The exhausted bucket of a quota group from `agy usage --json`, or undefined when it has quota or cannot be read. */
+export function exhaustedBucket(stdout, group) {
+  let buckets
+  try {
+    buckets = JSON.parse(stdout).command.data.groups.find(({ name }) => name === group).buckets
+  } catch {
+    return undefined
+  }
+  return buckets.find(({ remaining_fraction: remaining }) => typeof remaining === "number" && remaining <= 0)
+}
+
 function kill(pid) {
   try {
     process.kill(pid, "SIGKILL")

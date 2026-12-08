@@ -90,13 +90,19 @@ async function startScriptedModel(script) {
 function delegateFromPrompt(chat) {
   const last = chat.messages.at(-1)
   if (last.role === "tool") return { text: `PARENT_DONE ${text(last.content)}` }
-  const route = text(last.content).match(/ROUTE_PROBE (\w+)(?: (\S+))?/)
+  const route = text(last.content).match(/ROUTE_PROBE (\S+)(?: (?!model=)(\S+))?(?: model=(\S+))?/)
   if (!route) return undefined
-  const [, agent, sessionID] = route
+  const [, agent, sessionID, model] = route
   return {
     call: {
       name: "subagent",
-      input: { agent, description: "Route probe", prompt: `Find ROUTE_TARGET for ${agent}`, ...(sessionID && { sessionID }) },
+      input: {
+        agent,
+        description: "Route probe",
+        prompt: `Find ROUTE_TARGET for ${agent}`,
+        ...(sessionID && { sessionID }),
+        ...(model && { model }),
+      },
     },
   }
 }
@@ -106,6 +112,22 @@ const fs = require("node:fs")
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.FAKE_AGY_CALLS, JSON.stringify({ args, cwd: process.cwd(), tty: process.stdin.isTTY ?? false }) + "\\n")
 const agent = args[args.indexOf("--agent") + 1]
+const exhausted = fs.existsSync("quota-exhausted")
+if (args[0] === "usage") {
+  process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{
+    name: "Gemini Models",
+    buckets: [
+      { name: "Weekly Limit Remaining", remaining_fraction: 0.5, reset_time: "2026-12-15T00:00:00Z" },
+      { name: "Five Hour Limit Remaining", remaining_fraction: exhausted ? 0 : 0.5, reset_time: "2026-12-09T05:00:00Z" },
+    ],
+  }] } } }))
+  return
+}
+if (exhausted) {
+  process.stdout.write(JSON.stringify({ status: "ERROR", error: "You have exhausted your quota on this model." }))
+  process.exitCode = 1
+  return
+}
 if (fs.existsSync("lifecycle-mode")) {
   const mode = fs.readFileSync("lifecycle-mode", "utf8")
   const worker = require("node:child_process").spawn(process.execPath, ["-e",
@@ -174,6 +196,11 @@ before(async () => {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             limit: { context: 200_000, output: 8_192 },
           },
+          alt: {
+            name: "Scripted alternate",
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            limit: { context: 200_000, output: 8_192 },
+          },
         },
       },
     },
@@ -181,6 +208,9 @@ before(async () => {
       { action: "provider.use", resource: "*", effect: "deny" },
       { action: "provider.use", resource: "scripted", effect: "allow" },
     ],
+    agents: {
+      "fixture-helper": { mode: "subagent", description: "Fixture subagent from another plugin" },
+    },
   }))
 
   const password = crypto.randomUUID()
@@ -258,32 +288,37 @@ test("pinned OpenCode 2.4.5 loads the project plugin and hides native General an
   assert.match((await cli("plugin", "list")).stdout, /antigravity-subagents/)
 })
 
-test("headless subagent calls route to agy and continue the same conversation", async () => {
-  const ask = async (prompt, session) => {
-    const { stdout } = await cli("run", "--archived", "--format", "json", "--model", "scripted/test",
-      ...(session ? ["--session", session] : []), prompt)
-    const events = stdout.trim().split("\n").map((line) => JSON.parse(line))
-    assert.deepEqual(events.filter(({ type }) => type === "error"), [])
-    const tools = events.filter(({ type }) => type === "tool_use")
-    assert.equal(tools.length, 1, stdout)
-    return { sessionID: tools[0].sessionID, part: tools[0].part }
-  }
-  const calls = async () => (await readFile(agyCalls, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+async function ask(prompt, session) {
+  const { stdout } = await cli("run", "--archived", "--format", "json", "--model", "scripted/test",
+    ...(session ? ["--session", session] : []), prompt)
+  const events = stdout.trim().split("\n").map((line) => JSON.parse(line))
+  assert.deepEqual(events.filter(({ type }) => type === "error"), [])
+  const tools = events.filter(({ type }) => type === "tool_use")
+  assert.equal(tools.length, 1, stdout)
+  return { sessionID: tools[0].sessionID, part: tools[0].part }
+}
 
+const calls = async () => (await readFile(agyCalls, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+
+test("headless subagent calls route to agy and continue the same conversation", async () => {
   const first = await ask("ROUTE_PROBE explore")
   assert.equal(first.part.tool, "subagent")
   assert.equal(first.part.state.status, "completed", first.part.state.error)
   assert.equal(first.part.state.output, "Antigravity explore completed.\nsessionID: opencode-explore-conversation\n\nAGY_REPLY opencode-explore")
-  const offered = model.requests.flatMap((chat) => chat.tools ?? []).filter((entry) => entry.function.name === "subagent")
-  assert.ok(offered.length > 0)
-  for (const tool of offered) assert.deepEqual(tool.function.parameters.properties.agent.enum, ["general", "explore"])
 
   const [explore] = await calls()
   assert.equal(explore.cwd, project)
   assert.equal(explore.tty, false)
   assert.equal(explore.args[explore.args.indexOf("--agent") + 1], "opencode-explore")
+  assert.equal(explore.args[explore.args.indexOf("--model") + 1], "gemini-4-hydrogen-medium")
   assert.ok(explore.args.includes("--sandbox") && explore.args.includes("--disable-slash-commands"))
-  assert.ok(!explore.args.includes("--mode=accept-edits") && !explore.args.includes("--conversation"))
+  assert.ok(explore.args.includes("--mode=accept-edits") && !explore.args.includes("--conversation"))
+  assert.deepEqual(JSON.parse(explore.args[explore.args.indexOf("--settings") + 1]),
+    {
+      toolPermission: "proceed-in-sandbox",
+      allowNonWorkspaceAccess: false,
+      permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
+    })
   assert.ok(explore.args.includes("--print=Delegated task:\nFind ROUTE_TARGET for explore"))
 
   const next = await ask("ROUTE_PROBE explore opencode-explore-conversation", first.sessionID)
@@ -295,8 +330,73 @@ test("headless subagent calls route to agy and continue the same conversation", 
 
   const general = await ask("ROUTE_PROBE general")
   assert.equal(general.part.state.status, "completed", general.part.state.error)
-  assert.ok((await calls()).at(-1).args.includes("--mode=accept-edits"))
+  const generalArgs = (await calls()).at(-1).args
+  assert.ok(generalArgs.includes("--mode=accept-edits"))
+  assert.equal(generalArgs[generalArgs.indexOf("--model") + 1], "gemini-4-neon-medium")
+  assert.equal(generalArgs.filter((arg) => arg === "--model" || arg.startsWith("--model=")).length, 1)
   assert.equal((await calls()).length, 3)
+})
+
+test("other subagents keep OpenCode's native child sessions", async () => {
+  const before = (await calls()).length
+  const helper = await ask("ROUTE_PROBE fixture-helper")
+  assert.equal(helper.part.state.status, "completed", helper.part.state.error)
+  const child = helper.part.state.output.match(/sessionID: (ses_\w+)/)?.[1]
+  assert.ok(child, helper.part.state.output)
+  const children = await api(`/api/session?parentID=${helper.sessionID}`)
+  assert.deepEqual(children.map(({ id }) => id), [child])
+  assert.equal((await calls()).length, before)
+
+  const offered = model.requests.at(-1).tools.find((entry) => entry.function.name === "subagent").function
+  assert.match(offered.description, /- fixture-helper: Fixture subagent from another plugin/)
+})
+
+test("Antigravity runs its pinned model and says a passed model was not used", async () => {
+  const general = await ask("ROUTE_PROBE general model=scripted/test")
+  assert.equal(general.part.state.status, "completed", general.part.state.error)
+  assert.match(general.part.state.output,
+    /Ran on gemini-4-neon-medium\. The requested model scripted\/test applies only when Antigravity is out of quota\./)
+  const { args } = (await calls()).at(-1)
+  assert.equal(args[args.indexOf("--model") + 1], "gemini-4-neon-medium")
+  assert.ok(!args.includes("scripted/test"))
+})
+
+test("out of Antigravity quota, General and Explore run in OpenCode on the caller's or parent's model", async () => {
+  const healthy = await ask("ROUTE_PROBE general")
+  assert.equal(healthy.part.state.status, "completed", healthy.part.state.error)
+  await writeFile(path.join(project, "quota-exhausted"), "")
+  try {
+    const inherited = await ask("ROUTE_PROBE general")
+    assert.equal(inherited.part.state.status, "completed", inherited.part.state.error)
+    const notice = inherited.part.state.output
+    assert.match(notice, /^Antigravity general was not used: its Gemini Models quota \(Five Hour Limit Remaining\) is exhausted until 2026-12-09T05:00:00Z\./)
+    assert.match(notice, /This task runs as an OpenCode general subagent on scripted\/test instead\./)
+    assert.match(notice, /Tell the user that Antigravity was out of quota/)
+    const child = notice.match(/sessionID: (ses_\w+)/)[1]
+    const [session] = await api(`/api/session?parentID=${inherited.sessionID}`)
+    assert.equal(session.id, child)
+    assert.equal(session.agent, "opencode-fallback/general")
+    assert.equal(`${session.model.providerID}/${session.model.id}`, "scripted/test")
+
+    const requested = await ask("ROUTE_PROBE explore model=scripted/alt")
+    assert.equal(requested.part.state.status, "completed", requested.part.state.error)
+    assert.match(requested.part.state.output, /OpenCode explore subagent on scripted\/alt instead/)
+    const [explore] = await api(`/api/session?parentID=${requested.sessionID}`)
+    assert.equal(explore.agent, "opencode-fallback/explore")
+    assert.equal(`${explore.model.providerID}/${explore.model.id}`, "scripted/alt")
+
+    const before = (await calls()).length
+    const continued = await ask(`ROUTE_PROBE general ${child}`, inherited.sessionID)
+    assert.equal(continued.part.state.status, "completed", continued.part.state.error)
+    assert.match(continued.part.state.output, new RegExp(`sessionID: ${child}`))
+    assert.equal((await calls()).length, before, "A fallback continuation launched agy")
+
+    const stranded = await ask("ROUTE_PROBE general opencode-general-conversation", healthy.sessionID)
+    assert.equal(stranded.part.state.status, "error")
+    assert.match(stranded.part.state.error, /cannot continue conversation opencode-general-conversation: .*Omit sessionID/)
+  } finally {
+    await rm(path.join(project, "quota-exhausted"))
+  }
 })
 
 test("packaged boundary checks reject bad input and replies before or after agy", async () => {

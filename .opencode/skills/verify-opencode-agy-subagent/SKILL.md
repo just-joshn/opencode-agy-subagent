@@ -1,6 +1,6 @@
 ---
 name: verify-opencode-agy-subagent
-description: Verify the opencode-agy-subagent CLI bridge on OpenCode 2.4.5 and Antigravity CLI 1.5.25. Use for live release checks, regression repros, or acceptance evidence for setup, General and Explore, workspace search, conversation continuation, permissions, errors, or cancellation.
+description: Verify the opencode-agy-subagent CLI bridge on OpenCode 2.4.5 and Antigravity CLI 1.5.26. Use for live release checks, regression repros, or acceptance evidence for setup, General and Explore, workspace search, conversation continuation, permissions, errors, or cancellation.
 ---
 
 # Verify the OpenCode–Antigravity bridge
@@ -9,7 +9,7 @@ The user sends an OpenCode prompt that calls `subagent`. The bridge waits for `a
 
 ## Launch
 
-Use macOS or Linux with Python 3.10+, Git, Node.js, ripgrep, OpenCode `2.4.5`, and Antigravity CLI `1.5.25` on `PATH`. Sign in to Antigravity beforehand. The default OpenCode parent model is `opencode/big-pickle`, which answered without an OpenCode credential in the tested clean state. Use `--model provider/model[#variant]` if it is unavailable. The alternative must be usable with an empty OpenCode data directory and support direct tool calls.
+Use macOS or Linux with Python 3.10+, Git, Node.js, ripgrep, OpenCode `2.4.5`, and Antigravity CLI `1.5.26` on `PATH`. Sign in to Antigravity beforehand. The default OpenCode parent model is `opencode/big-pickle`, which answered without an OpenCode credential in the tested clean state. Use `--model provider/model[#variant]` if it is unavailable. The alternative must be usable with an empty OpenCode data directory and support direct tool calls.
 
 From the repository root:
 
