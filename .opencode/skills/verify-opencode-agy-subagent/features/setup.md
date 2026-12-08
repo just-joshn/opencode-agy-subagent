@@ -18,7 +18,7 @@ The user copies the bridge and profiles into a project and verifies that OpenCod
 
 Preconditions: the pinned CLIs, Node.js, ripgrep, and Antigravity sign-in are available.
 
-- **Discover and restart.** Run `"$verify" setup`. Inspect `doctor-agents.json`, `doctor-plugins.json`, and `doctor-agy-agents.json`. Expect `antigravity-subagents`, both `opencode-*` profiles, and `general` and `explore` with models `antigravity/general` and `antigravity/explore`.
+- **Discover and restart.** Run `"$verify" setup`. Inspect `doctor-agents.json`, `doctor-plugins.json`, and `doctor-agy-agents.json`. Expect `antigravity-subagents`, both `opencode-*` profiles, and `general` and `explore` on `antigravity/gemini-4-neon#medium` and `antigravity/gemini-4-hydrogen#medium`.
 - **Delegate after restart.** Check `after-restart.json` for a completed Explore call and `after-restart-child.json` for an `antigravity` child whose answer has `VERIFY_READ_ONLY_C31` from the fixture. Opening a fresh port alone is insufficient.
 
 ## Gotchas

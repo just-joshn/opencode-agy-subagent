@@ -8,7 +8,7 @@ const work = process.cwd()
 const scratch = resolve(process.argv[2])
 assert.equal(work, join(scratch, "project"), "Run only inside the verification fixture")
 const plugin = join(work, ".opencode/plugins/antigravity-subagents")
-const { antigravityModel, KIND_HEADER, SESSION_HEADER } = await import(pathToFileURL(join(plugin, "language-model.mjs")))
+const { AGENT_HEADER, antigravityModel, KIND_HEADER, SESSION_HEADER } = await import(pathToFileURL(join(plugin, "language-model.mjs")))
 const bin = join(scratch, "fixture-bin")
 const calls = join(scratch, "agy-calls.jsonl")
 mkdirSync(bin)
@@ -24,14 +24,18 @@ process.env.VERIFY_AGY_CALLS = calls
 const stored = new Map()
 let quotaFailures = 0
 const conversations = { get: async (key) => stored.get(key), set: async (key, value) => stored.set(key, value) }
-const model = (route) => antigravityModel(route, { directory: work, conversations, quotaFailed: () => quotaFailures++ })
+const model = (id) => antigravityModel(id, { directory: work, conversations, quotaFailed: () => quotaFailures++ })
 const lines = (...events) => events.map((event) => (typeof event === "string" ? event : JSON.stringify(event))).join("\n") + "\n"
 const result = (fields) => ({ event: "result", result: { conversation_id: "verify-1", ...fields } })
 
-async function turn(route, prompt, { session = "ses_fixture", kind = "primary", history = [] } = {}) {
-  const { stream } = await model(route).doStream({
+const DEFAULTS = { general: ["gemini-4-neon", "medium"], explore: ["gemini-4-hydrogen", "medium"] }
+
+async function turn(agent, prompt, { session = "ses_fixture", kind = "primary", history = [] } = {}) {
+  const [id, effort] = DEFAULTS[agent]
+  const { stream } = await model(id).doStream({
     prompt: [...history, { role: "user", content: [{ type: "text", text: prompt }] }],
-    headers: { [SESSION_HEADER]: session, [KIND_HEADER]: kind },
+    headers: { [SESSION_HEADER]: session, [KIND_HEADER]: kind, [AGENT_HEADER]: agent },
+    providerOptions: { antigravity: { effort } },
   })
   const parts = []
   for await (const part of stream) parts.push(part)
@@ -72,7 +76,9 @@ for (const [index, prompt] of ["--version", "/agents"].entries()) {
   await turn("explore", prompt, { session: `literal-${index}` })
   const { args, cwd } = invocations().at(-1)
   assert.equal(cwd, work)
-  assert.equal(arg(args, "--model"), "gemini-4-hydrogen-medium")
+  assert.equal(arg(args, "--model"), "gemini-4-hydrogen")
+  assert.equal(arg(args, "--effort"), "medium")
+  assert.equal(arg(args, "--agent"), "opencode-explore")
   assert.ok(args.includes("--sandbox") && args.includes("--disable-slash-commands") && args.includes("--mode=accept-edits"))
   assert.equal(args.at(-1), `--print=Delegated task:\n${prompt}`)
   assert.ok(!args.includes(prompt))
@@ -94,4 +100,11 @@ for (const [reply, expected, exit] of [
   assert.ok(!failed.some(({ type }) => type === "finish"))
 }
 assert.equal(quotaFailures, 1, "Only the quota failure cleared the quota reading")
-console.log("PASS nonzero exit and malformed, failed, denied, or empty replies")
+await assert.rejects(
+  antigravityModel("gemini-4-carbon", { directory: work, conversations, quotaFailed() {} }).doStream({
+    prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+    headers: { [AGENT_HEADER]: "build" },
+  }),
+  /run only for the General and Explore subagents/,
+)
+console.log("PASS nonzero exit, malformed, failed, denied, or empty replies, and other agents")

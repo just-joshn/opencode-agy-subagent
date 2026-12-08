@@ -6,20 +6,25 @@ const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 const WINDOWS = process.platform === "win32"
 const RUN_OWNER = "OPENCODE_AGY_RUN"
 
-// Each route runs one Antigravity model. Only a plugin update changes it.
-export const ROUTES = {
-  general: {
-    model: "gemini-4-neon-medium",
-    name: "Gemini 4 Neon (Medium)",
-    quota: "Gemini Models",
-    fallback: "opencode-fallback/general",
-  },
-  explore: {
-    model: "gemini-4-hydrogen-medium",
-    name: "Gemini 4 Hydrogen (Medium)",
-    quota: "Gemini Models",
-    fallback: "opencode-fallback/explore",
-  },
+const GEMINI = "Gemini Models"
+const CLAUDE = "Claude and GPT models"
+
+// The models Antigravity CLI 1.5.26 offers, by the family ID `--model` accepts. Each effort is a variant.
+export const MODELS = {
+  "gemini-4-neon": { name: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"], quota: GEMINI },
+  "gemini-4-carbon": { name: "Gemini 4 Carbon", efforts: ["low", "medium", "high"], quota: GEMINI },
+  "gemini-4-hydrogen": { name: "Gemini 4 Hydrogen", efforts: ["low", "medium", "high", "xhigh"], quota: GEMINI },
+  "gemini-pro-orchestrator-neon": { name: "Orchestrator (Neon)", efforts: [], quota: GEMINI },
+  "gemini-pro-orchestrator": { name: "Orchestrator (Carbon)", efforts: [], quota: GEMINI },
+  "gemini-pro-orchestrator-argon": { name: "Orchestrator (Argon)", efforts: [], quota: GEMINI },
+  "claude-opus-5-5": { name: "Claude Opus 5.5", efforts: ["low", "medium", "high"], quota: CLAUDE },
+  "claude-sonnet-5-5": { name: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"], quota: CLAUDE },
+}
+
+// The OpenCode agents that run in Antigravity, each with its profile's default model.
+export const AGENTS = {
+  general: { model: "gemini-4-neon", effort: "medium" },
+  explore: { model: "gemini-4-hydrogen", effort: "medium" },
 }
 
 // Session-only settings that override the user's saved Antigravity permission preset.
@@ -29,10 +34,11 @@ const SETTINGS = JSON.stringify({
   permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
 })
 
-export function agyArgs(agent, { prompt, conversation }) {
+export function agyArgs(agent, { prompt, conversation, model = AGENTS[agent].model, effort = AGENTS[agent].effort }) {
   return [
     "--agent", `opencode-${agent}`,
-    "--model", ROUTES[agent].model,
+    "--model", model,
+    ...(effort === undefined ? [] : ["--effort", effort]),
     "--output-format", "stream-json",
     "--print-timeout", "15m",
     "--sandbox",

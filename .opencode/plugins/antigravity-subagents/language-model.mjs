@@ -1,8 +1,9 @@
-import { agyArgs, runAgy } from "./run-agy.mjs"
+import { AGENTS, agyArgs, runAgy } from "./run-agy.mjs"
 
 export const PROVIDER = "antigravity"
 export const SESSION_HEADER = "x-opencode-session-id"
 export const KIND_HEADER = "x-opencode-antigravity-kind"
+export const AGENT_HEADER = "x-opencode-antigravity-agent"
 // Marks Antigravity tool rows. Provider metadata does not reach other providers, but the call ID does.
 export const TOOL_PREFIX = "antigravity-"
 
@@ -44,14 +45,15 @@ function failure(result) {
 }
 
 /**
- * An AI SDK language model whose turns run in Antigravity CLI. Each OpenCode session keeps one Antigravity
- * conversation, so later turns resume it. Antigravity runs its own tools; they appear as provider-executed calls.
+ * An AI SDK language model whose turns run in Antigravity CLI under the calling agent's profile. Each OpenCode
+ * session keeps one Antigravity conversation, so later turns resume it. Antigravity runs its own tools; they
+ * appear as provider-executed calls, and OpenCode's tools are never called.
  */
-export function antigravityModel(route, { directory, conversations, quotaFailed }) {
+export function antigravityModel(model, { directory, conversations, quotaFailed }) {
   return {
     specificationVersion: "v3",
     provider: PROVIDER,
-    modelId: route,
+    modelId: model,
     supportedUrls: {},
 
     async doGenerate() {
@@ -60,6 +62,13 @@ export function antigravityModel(route, { directory, conversations, quotaFailed 
 
     async doStream(options) {
       const headers = options.headers ?? {}
+      const agent = headers[AGENT_HEADER]
+      if (!Object.hasOwn(AGENTS, agent)) {
+        throw new Error(
+          `Antigravity models run only for the General and Explore subagents. Choose another model for ${agent ?? "this session"}.`
+        )
+      }
+      const effort = options.providerOptions?.[PROVIDER]?.effort
       const session = headers[SESSION_HEADER]
       const primary = headers[KIND_HEADER] === "primary" && session !== undefined
       const conversation = primary ? await conversations.get(session) : undefined
@@ -81,7 +90,7 @@ export function antigravityModel(route, { directory, conversations, quotaFailed 
             if (finished) return
             finished = true
             if (QUOTA_ERROR.test(message)) quotaFailed()
-            controller.enqueue({ type: "error", error: new Error(`Antigravity ${route}: ${message}`) })
+            controller.enqueue({ type: "error", error: new Error(`Antigravity ${agent}: ${message}`) })
           }
           const pending = []
 
@@ -143,7 +152,7 @@ export function antigravityModel(route, { directory, conversations, quotaFailed 
             }
           }
 
-          task = runAgy(agyArgs(route, { prompt, conversation }), directory, signal, onLine)
+          task = runAgy(agyArgs(agent, { prompt, conversation, model, effort }), directory, signal, onLine)
             .then(
               () => fail("agy exited without a result"),
               (error) => {
@@ -161,7 +170,7 @@ export function antigravityModel(route, { directory, conversations, quotaFailed 
         },
       })
 
-      return { stream, request: { body: { route, conversation } }, response: { headers: {} } }
+      return { stream, request: { body: { agent, model, effort, conversation } }, response: { headers: {} } }
     },
   }
 }

@@ -218,6 +218,8 @@ before(async () => {
     ],
     agents: {
       "fixture-helper": { mode: "subagent", description: "Fixture subagent from another plugin" },
+      "fixture-misrouted": { mode: "subagent", description: "Fixture subagent on an Antigravity model", model: "antigravity/gemini-4-carbon#low" },
+      explore: { model: "antigravity/gemini-4-hydrogen#high" },
     },
   }))
 
@@ -318,10 +320,13 @@ test("pinned OpenCode 2.4.5 runs General and Explore on the Antigravity provider
   await until(async () =>
     (await api("/api/plugin")).find(({ id }) => id === "antigravity-subagents")?.state.status === "active", "plugin active")
   const agents = Object.fromEntries(JSON.parse((await cli("debug", "agents")).stdout).map((agent) => [agent.id, agent]))
-  assert.deepEqual(agents.general.model, { providerID: "antigravity", id: "general" })
-  assert.deepEqual(agents.explore.model, { providerID: "antigravity", id: "explore" })
-  assert.equal(agents["opencode-fallback/general"].hidden, true)
-  assert.equal(agents["opencode-fallback/explore"].model, undefined)
+  assert.deepEqual(agents.general.model, { providerID: "antigravity", id: "gemini-4-neon", variant: "medium" })
+  assert.deepEqual(agents.explore.model, { providerID: "antigravity", id: "gemini-4-hydrogen", variant: "high" })
+  assert.deepEqual(Object.keys(agents).filter((id) => id.includes("fallback")), [])
+  const models = (await api("/api/model")).filter(({ providerID }) => providerID === "antigravity")
+  const neon = models.find(({ id }) => id === "gemini-4-neon")
+  assert.equal(neon.name, "Gemini 4 Neon")
+  assert.deepEqual(neon.variants.map(({ id }) => id), ["low", "medium", "high", "xhigh"])
   assert.match((await cli("plugin", "list")).stdout, /antigravity-subagents/)
 })
 
@@ -330,7 +335,7 @@ test("delegations run as native child sessions that resume their Antigravity con
   assert.equal(explore.tool.state.status, "completed", explore.tool.state.error)
   assert.deepEqual(explore.errors, [])
   assert.equal(explore.child.agent, "explore")
-  assert.equal(`${explore.child.model.providerID}/${explore.child.model.id}`, "antigravity/explore")
+  assert.deepEqual(explore.child.model, { providerID: "antigravity", id: "gemini-4-hydrogen", variant: "high" })
   assert.deepEqual(texts(explore.messages), ["AGY_REPLY opencode-explore"])
   const [row] = toolParts(explore.messages)
   assert.equal(row.name, "read_file")
@@ -342,7 +347,8 @@ test("delegations run as native child sessions that resume their Antigravity con
   assert.equal(first.cwd, project)
   assert.equal(first.tty, false)
   assert.equal(arg(first.args, "--agent"), "opencode-explore")
-  assert.equal(arg(first.args, "--model"), "gemini-4-hydrogen-medium")
+  assert.equal(arg(first.args, "--model"), "gemini-4-hydrogen")
+  assert.equal(arg(first.args, "--effort"), "high")
   assert.equal(arg(first.args, "--output-format"), "stream-json")
   assert.ok(first.args.includes("--sandbox") && first.args.includes("--disable-slash-commands"))
   assert.ok(first.args.includes("--mode=accept-edits") && !first.args.includes("--conversation"))
@@ -363,7 +369,8 @@ test("delegations run as native child sessions that resume their Antigravity con
   const general = await delegate("ROUTE_PROBE general")
   assert.equal(general.child.agent, "general")
   const generalArgs = (await calls()).at(-1).args
-  assert.equal(arg(generalArgs, "--model"), "gemini-4-neon-medium")
+  assert.equal(arg(generalArgs, "--model"), "gemini-4-neon")
+  assert.equal(arg(generalArgs, "--effort"), "medium")
   assert.equal(generalArgs.filter((value) => value === "--model").length, 1)
 })
 
@@ -374,15 +381,22 @@ test("other subagents keep OpenCode's native child sessions", async () => {
   assert.equal((await calls()).length, before)
   const offered = model.requests.at(-1).tools.find((entry) => entry.function.name === "subagent").function
   assert.match(offered.description, /- fixture-helper: Fixture subagent from another plugin/)
-  assert.match(offered.description, /- general: Runs in Antigravity CLI on gemini-4-neon-medium\./)
+  assert.match(offered.description, /- general: Runs in Antigravity CLI\./)
 })
 
-test("Antigravity runs its pinned model and says a passed model was not used", async () => {
+test("an agent other than General or Explore cannot run on an Antigravity model", async () => {
+  const before = (await calls()).length
+  const misrouted = await delegate("ROUTE_PROBE fixture-misrouted")
+  assert.match(misrouted.errors.join("\n"), /Antigravity models run only for the General and Explore subagents/)
+  assert.equal((await calls()).length, before)
+})
+
+test("General and Explore run their configured model and say a passed model was not used", async () => {
   const general = await delegate("ROUTE_PROBE general model=scripted/alt")
   assert.match(general.output,
-    /^general runs on Antigravity gemini-4-neon-medium\. The requested model scripted\/alt applies only when Antigravity is out of quota\./)
-  assert.equal(`${general.child.model.providerID}/${general.child.model.id}`, "antigravity/general")
-  assert.equal(arg((await calls()).at(-1).args, "--model"), "gemini-4-neon-medium")
+    /^general runs on antigravity\/gemini-4-neon#medium, as configured\. The requested model scripted\/alt applies only when Antigravity is out of quota\./)
+  assert.deepEqual(general.child.model, { providerID: "antigravity", id: "gemini-4-neon", variant: "medium" })
+  assert.equal(arg((await calls()).at(-1).args, "--model"), "gemini-4-neon")
 })
 
 test("packaged boundary checks reject bad replies and pass prompts as text", async () => {
@@ -454,19 +468,22 @@ test("out of Antigravity quota, General and Explore run in OpenCode on the calle
     const inherited = await delegate("ROUTE_PROBE general")
     assert.match(inherited.output,
       /^Antigravity general was not used: its Gemini Models quota \(Five Hour Limit Remaining\) is exhausted until 2026-12-09T05:00:00Z\. This task runs as an OpenCode general subagent on scripted\/test instead\. Tell the user/)
-    assert.equal(inherited.child.agent, "opencode-fallback/general")
+    assert.equal(inherited.child.agent, "general")
     assert.equal(`${inherited.child.model.providerID}/${inherited.child.model.id}`, "scripted/test")
     assert.deepEqual(inherited.errors, [])
 
+    const antigravity = await delegate("ROUTE_PROBE general model=antigravity/claude-opus-5-5#high")
+    assert.match(antigravity.output, /OpenCode general subagent on scripted\/test instead/)
+
     const requested = await delegate("ROUTE_PROBE explore model=scripted/alt")
     assert.match(requested.output, /OpenCode explore subagent on scripted\/alt instead/)
-    assert.equal(requested.child.agent, "opencode-fallback/explore")
+    assert.equal(requested.child.agent, "explore")
     assert.equal(`${requested.child.model.providerID}/${requested.child.model.id}`, "scripted/alt")
 
     // The Antigravity child's transcript, tool rows included, moves to OpenCode with it.
     const moved = await delegate(`ROUTE_PROBE general ${healthy.child.id}`, healthy.parent)
     assert.equal(moved.child.id, healthy.child.id)
-    assert.equal(moved.child.agent, "opencode-fallback/general")
+    assert.equal(moved.child.agent, "general")
     assert.equal(`${moved.child.model.providerID}/${moved.child.model.id}`, "scripted/test")
     assert.deepEqual(moved.errors, [])
     assert.equal((await calls()).length, before, "A fallback launched agy")
@@ -501,7 +518,6 @@ run.fallback()
   const agents = Object.fromEntries(JSON.parse(recorded.stdout).map((agent) => [agent.id, agent]))
   assert.ok(agents.general && agents.explore)
   assert.notEqual(agents.general.model?.providerID, "antigravity")
-  assert.equal(agents["opencode-fallback/general"], undefined)
 })
 
 test("the packaged search MCP finds visible workspace text with rg", async () => {

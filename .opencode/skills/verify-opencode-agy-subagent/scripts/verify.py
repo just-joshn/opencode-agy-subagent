@@ -328,12 +328,11 @@ class Verification:
         }
         require("build" in agents, "OpenCode agent registry did not load")
         require(
-            all(
-                agents.get(route, {}).get("model")
-                == {"providerID": "antigravity", "id": route}
-                for route in ROUTES
-            ),
-            "General and Explore do not run on the Antigravity provider",
+            agents.get("general", {}).get("model")
+            == {"providerID": "antigravity", "id": "gemini-4-neon", "variant": "medium"}
+            and agents.get("explore", {}).get("model")
+            == {"providerID": "antigravity", "id": "gemini-4-hydrogen", "variant": "medium"},
+            "General and Explore do not run on their default Antigravity models",
         )
         require(
             SERVER in self.cli(f"{step}-plugins", "plugin", "list"),

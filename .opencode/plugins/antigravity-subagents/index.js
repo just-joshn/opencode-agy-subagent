@@ -1,5 +1,5 @@
-import { antigravityModel, KIND_HEADER, PROVIDER, TOOL_PREFIX } from "./language-model.mjs"
-import { ROUTES, exhaustedBucket, runAgy } from "./run-agy.mjs"
+import { AGENT_HEADER, antigravityModel, KIND_HEADER, PROVIDER, TOOL_PREFIX } from "./language-model.mjs"
+import { AGENTS, MODELS, exhaustedBucket, runAgy } from "./run-agy.mjs"
 
 const HEALTHY_FOR_MS = 60_000
 
@@ -66,15 +66,16 @@ export default {
 
     await ctx.provider.transform((providers) => {
       providers.update(PROVIDER, (provider) => {
-        provider.name = "Antigravity"
+        provider.name = "Antigravity (General & Explore)"
         provider.activation = "enabled"
         provider.package = `aisdk:${PROVIDER}`
       })
-      for (const [route, { name }] of Object.entries(ROUTES)) {
-        providers.models.update(PROVIDER, route, (model) => {
-          model.name = `${name} · ${route}`
+      for (const [id, { name, efforts }] of Object.entries(MODELS)) {
+        providers.models.update(PROVIDER, id, (model) => {
+          model.name = name
           model.capabilities = { tools: false, input: ["text"], output: ["text"] }
           model.limit.context = 1_000_000
+          model.variants = efforts.map((effort) => ({ id: effort, settings: { effort } }))
         })
       }
     })
@@ -82,17 +83,19 @@ export default {
     await ctx.aisdk.hook("sdk", (event) => {
       if (event.model.providerID !== PROVIDER) return
       event.sdk = {
-        languageModel: (route) =>
-          antigravityModel(route, {
+        languageModel: (model) =>
+          antigravityModel(model, {
             directory,
             conversations,
-            quotaFailed: () => quota.delete(ROUTES[route].quota),
+            quotaFailed: () => quota.delete(MODELS[model].quota),
           }),
       }
     })
 
-    await ctx.session.hook("model.request", (event) => {
-      if (event.model.providerID === PROVIDER) event.headers[KIND_HEADER] = event.kind
+    await ctx.session.hook("model.request", async (event) => {
+      if (event.model.providerID !== PROVIDER) return
+      event.headers[KIND_HEADER] = event.kind
+      event.headers[AGENT_HEADER] = (await ctx.session.get({ sessionID: event.sessionID })).agent
     })
 
     await ctx.session.hook("context", withoutAntigravityTools)
@@ -103,19 +106,14 @@ export default {
       if (event.model.providerID === PROVIDER) event.decision = { retry: false }
     })
 
+    // A model set for General or Explore in the OpenCode config is applied after this default.
     await ctx.agent.transform((editor) => {
-      for (const [route, { model, fallback }] of Object.entries(ROUTES)) {
-        const builtin = editor.get(route)
+      for (const [agent, { model, effort }] of Object.entries(AGENTS)) {
+        const builtin = editor.get(agent)
         if (!builtin) continue
-        // OpenCode's own agent stays available for a quota fallback.
-        editor.update(fallback, (copy) => {
-          Object.assign(copy, structuredClone(builtin))
-          copy.hidden = true
-        })
-        editor.update(route, (agent) => {
-          agent.model = { providerID: PROVIDER, id: route }
-          agent.description = `Runs in Antigravity CLI on ${model}. ${builtin.description}`
-          agent.permissions.push({ action: "*", resource: "*", effect: "deny" })
+        editor.update(agent, (info) => {
+          info.model = { providerID: PROVIDER, id: model, variant: effort }
+          info.description = `Runs in Antigravity CLI. ${builtin.description}`
         })
       }
     })
@@ -124,30 +122,33 @@ export default {
 
     await ctx.tool.hook("execute.before", async (event) => {
       const input = event.input
-      if (event.tool !== "subagent" || !Object.hasOwn(ROUTES, input?.agent)) return
-      const { model, fallback, quota: group } = ROUTES[input.agent]
+      if (event.tool !== "subagent" || !Object.hasOwn(AGENTS, input?.agent)) return
+      const configured = (await ctx.agent.get({ agentID: input.agent })).data.model
+      if (configured?.providerID !== PROVIDER) return
+      const group = MODELS[configured.id].quota
       const bucket = await exhausted(group)
       if (bucket) {
         // A Session without its own model runs on the default, which a continued child must switch to explicitly.
         const parent = await ctx.session.get({ sessionID: event.sessionID })
-        const fallbackModel = input.model ?? formatModel(parent.model ?? (await ctx.model.default()).data)
-        event.input = { ...input, agent: fallback, model: fallbackModel }
+        const requested = input.model?.startsWith(`${PROVIDER}/`) ? undefined : input.model
+        const fallback = requested ?? formatModel(parent.model ?? (await ctx.model.default()).data)
+        event.input = { ...input, model: fallback }
         notices.set(
           event.id,
           [
             `Antigravity ${input.agent} was not used: its ${group} quota (${bucket.name}) is exhausted until ${bucket.reset_time}.`,
-            `This task runs as an OpenCode ${input.agent} subagent on ${fallbackModel} instead.`,
+            `This task runs as an OpenCode ${input.agent} subagent on ${fallback} instead.`,
             "Tell the user that Antigravity was out of quota and this task ran in OpenCode.",
           ].join(" "),
         )
         return
       }
       if (input.model === undefined) return
-      const { model: requested, ...pinned } = input
-      event.input = pinned
+      const { model: requested, ...rest } = input
+      event.input = rest
       notices.set(
         event.id,
-        `${input.agent} runs on Antigravity ${model}. The requested model ${requested} applies only when Antigravity is out of quota.`,
+        `${input.agent} runs on ${formatModel(configured)}, as configured. The requested model ${requested} applies only when Antigravity is out of quota.`,
       )
     })
 

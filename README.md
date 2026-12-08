@@ -13,11 +13,21 @@ General can edit workspace files. Explore has no file-editing or shell tools. Bo
 
 Each turn runs with session-only Antigravity settings, whatever your saved Antigravity permission preset. Reads and writes outside the workspace are denied, and Antigravity's protection for sensitive files such as `.env` stays on. A denied action fails the turn with the denied tool named. OpenCode does not retry a failed Antigravity turn, because a retry would repeat its file edits.
 
-General always runs `gemini-4-neon-medium` and Explore always runs `gemini-4-hydrogen-medium`. The provider passes the model on every call, so neither your saved Antigravity model nor a `model` field in the `subagent` call changes it. Changing either model takes a plugin update. When a call includes `model`, the result says that Antigravity ran its own model instead.
+The provider is named **Antigravity (General & Explore)** in the model list, and its models are the Antigravity CLI models with their effort levels as variants. They are for these two agents only. Another agent or a main session on an Antigravity model fails its first turn and says to choose another model.
 
-Before starting General or Explore, the plugin reads `agy usage`. A reading with quota left is reused for a minute, and an exhausted one until its reset time. A turn that fails on quota clears the reading. If the Gemini quota is at 0%, the task runs as a hidden copy of OpenCode's own General or Explore. It uses the `model` from the `subagent` call when one is given, and the parent session's model and variant otherwise. The tool result starts with a notice that names the exhausted limit, its reset time, and the model used, and asks the parent agent to tell you. Continuing an Antigravity child while out of quota moves it to OpenCode with its transcript. Antigravity's tool steps reach the new model as text.
+General defaults to `antigravity/gemini-4-neon#medium` and Explore to `antigravity/gemini-4-hydrogen#medium`. Choose another model and effort as for any OpenCode agent, for example in your project config:
 
-Other subagents, including agents from other plugins, are unaffected. The `antigravity` models also appear in the model picker. They are meant for these two agents.
+```jsonc
+"agents": {
+  "explore": { "model": "antigravity/gemini-4-hydrogen#high" }
+}
+```
+
+The configured model applies on every call. A `model` field in a `subagent` call does not change it, and the result says so. If you set General or Explore to a model outside the Antigravity provider, that agent runs in OpenCode as usual.
+
+Before starting General or Explore, the plugin reads `agy usage` for the quota group of the agent's model. A reading with quota left is reused for a minute, and an exhausted one until its reset time. A turn that fails on quota clears the reading. If that quota is at 0%, the agent runs in OpenCode instead, on the `model` from the `subagent` call when one is given and on the parent session's model and variant otherwise. The tool result starts with a notice that names the exhausted limit, its reset time, and the model used, and asks the parent agent to tell you. A child continued while out of quota moves to OpenCode with its transcript, and Antigravity's tool steps reach the new model as text. A child that ran in OpenCode stays there.
+
+Other subagents, including agents from other plugins, are unaffected.
 
 ## Release
 
