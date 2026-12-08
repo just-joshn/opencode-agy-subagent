@@ -10,3 +10,17 @@ Run OpenCode's `general` and `explore` delegations through Antigravity CLI. Open
 4. Run `agy -p /agents` and look for `opencode-general` and `opencode-explore`.
 
 General can edit workspace files. Explore has no file-editing or shell tools. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent. The project config disables both native agents.
+
+## Release
+
+[GitHub Releases](https://github.com/just-joshn/opencode-agy-subagent/releases) provides a project bundle and `SHA256SUMS.txt` for each published version. Verify the tarball with `shasum -a 256 -c SHA256SUMS.txt` and extract it into a temporary directory. The `package/` directory contains the files listed in the installation steps. Merge `opencode.jsonc` rather than replacing an existing project config. npm distribution, when enabled, provides the same bundle; it is not an OpenCode `plugins` registry entry.
+
+To prepare a release:
+
+1. Set the next SemVer version in `package.json` and refresh `package-lock.json`. Add a nonempty `## <version>` section with the same version in `CHANGELOG.md`.
+2. Run `npm ci` and `npm test`. For a release preview, push a `release/**` branch. The Release workflow uploads the tarball and checksum as an Actions artifact and tests the downloaded tarball with the pinned OpenCode CLI. These checks use local fixtures and do not require model credentials.
+3. Merge the version change to `main`. The Release workflow verifies the artifact and publishes that exact tarball to GitHub Releases. It skips a `main` push with an unchanged version. For a retry, rerun the failed workflow or dispatch **Release** on `main` with **Publish** checked. Prereleases do not replace the latest stable GitHub release.
+
+### Enable npm publishing
+
+GitHub Releases works without npm registry credentials. Before enabling the optional npm mirror, publish the first audited tarball under `@justjoshn/opencode-agy-subagent` if the package does not exist and configure its [npm Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) to allow `npm publish`. Use repository `just-joshn/opencode-agy-subagent`, workflow `release.yml`, and environment `release`. Then set the repository Actions variable `NPM_PUBLISH_ENABLED` to `true` for future releases. The workflow uses OIDC without an npm token. It puts stable releases on `latest` and prereleases on their named channel or `next`.

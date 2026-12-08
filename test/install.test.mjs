@@ -1,0 +1,329 @@
+import assert from "node:assert/strict"
+import { execFile, spawn } from "node:child_process"
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { after, before, test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+
+const run = promisify(execFile)
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const opencode = path.join(repo, "node_modules/.bin/opencode")
+const boundary = ".opencode/skills/verify-opencode-agy-subagent/scripts/boundary.mjs"
+
+const text = (content) =>
+  typeof content === "string" ? content
+    : Array.isArray(content) ? content.map((part) => part?.text ?? "").join("\n") : ""
+
+async function until(fn, label) {
+  for (let n = 0; n < 300; n++) {
+    const value = await fn().catch(() => undefined)
+    if (value) return value
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error(`Not reached: ${label}\n--- server log ---\n${serverLog.slice(-4000)}`)
+}
+
+async function startScriptedModel(script) {
+  const requests = []
+  let counter = 0
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on("data", (chunk) => chunks.push(chunk))
+    req.on("end", () => {
+      if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) {
+        res.writeHead(200, { "content-type": "application/json" })
+        return res.end(JSON.stringify({ object: "list", data: [{ id: "test", object: "model" }] }))
+      }
+      const chat = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      requests.push(chat)
+      const reply = (chat.tools?.length && script(chat)) || { text: "Scripted reply." }
+      const id = `chatcmpl-${++counter}`
+      const call = reply.call && {
+        id: `call_${counter}`,
+        type: "function",
+        function: { name: reply.call.name, arguments: JSON.stringify(reply.call.input) },
+      }
+      const finish = call ? "tool_calls" : "stop"
+      const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      const base = { id, created: Math.floor(Date.now() / 1000), model: chat.model }
+      if (chat.stream !== true) {
+        res.writeHead(200, { "content-type": "application/json" })
+        return res.end(JSON.stringify({
+          ...base,
+          object: "chat.completion",
+          choices: [{
+            index: 0,
+            message: { role: "assistant", content: call ? null : reply.text, ...(call ? { tool_calls: [call] } : {}) },
+            finish_reason: finish,
+          }],
+          usage,
+        }))
+      }
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      const chunk = (choices, extra = {}) =>
+        res.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices, ...extra })}\n\n`)
+      chunk([{
+        index: 0,
+        delta: call ? { role: "assistant", tool_calls: [{ index: 0, ...call }] } : { role: "assistant", content: reply.text },
+        finish_reason: null,
+      }])
+      chunk([{ index: 0, delta: {}, finish_reason: finish }])
+      chunk([], { usage })
+      res.end("data: [DONE]\n\n")
+    })
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  return {
+    requests,
+    baseURL: `http://127.0.0.1:${server.address().port}/v1`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  }
+}
+
+// The parent model delegates whatever the latest user turn names, then reports the tool result.
+function delegateFromPrompt(chat) {
+  const last = chat.messages.at(-1)
+  if (last.role === "tool") return { text: `PARENT_DONE ${text(last.content)}` }
+  const route = text(last.content).match(/ROUTE_PROBE (\w+)(?: (\S+))?/)
+  if (!route) return undefined
+  const [, agent, sessionID] = route
+  return {
+    call: {
+      name: "subagent",
+      input: { agent, description: "Route probe", prompt: `Find ROUTE_TARGET for ${agent}`, ...(sessionID && { sessionID }) },
+    },
+  }
+}
+
+const FAKE_AGY = `#!/usr/bin/env node
+const fs = require("node:fs")
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.FAKE_AGY_CALLS, JSON.stringify({ args, cwd: process.cwd(), tty: process.stdin.isTTY ?? false }) + "\\n")
+const agent = args[args.indexOf("--agent") + 1]
+const resumed = args.indexOf("--conversation")
+const conversation_id = resumed === -1 ? agent + "-conversation" : args[resumed + 1]
+process.stdout.write(JSON.stringify({ status: "SUCCESS", conversation_id, response: "AGY_REPLY " + agent }))
+`
+
+let root
+let project
+let files
+let model
+let server
+let serverExit
+let serverLog = ""
+let env
+let api
+let cli
+let agyCalls
+
+before(async () => {
+  root = await realpath(await mkdtemp(path.join(tmpdir(), "agy-install-")))
+  project = path.join(root, "project")
+  const home = path.join(root, "home")
+  const fakeBin = path.join(root, "fake-bin")
+  agyCalls = path.join(root, "fake-agy-calls.jsonl")
+  await Promise.all([mkdir(home), mkdir(fakeBin), mkdir(path.join(root, "pack"))])
+
+  let tarball = process.env.AGY_TEST_TARBALL
+  if (!tarball) {
+    const packed = await run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", path.join(root, "pack")], { cwd: repo })
+    tarball = path.join(root, "pack", JSON.parse(packed.stdout)[0].filename)
+  }
+  await run("tar", ["-xzf", path.resolve(tarball), "-C", root])
+  await rename(path.join(root, "package"), project)
+  files = (await readdir(project, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(project, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"))
+    .sort()
+
+  await writeFile(path.join(fakeBin, "agy"), FAKE_AGY, { mode: 0o755 })
+  await mkdir(path.join(project, "notes"))
+  await writeFile(path.join(project, "notes/target.txt"), "alpha\nSEARCH_MARKER_7Q visible\n")
+  await writeFile(path.join(project, ".hidden.txt"), "SEARCH_MARKER_7Q hidden\n")
+
+  model = await startScriptedModel(delegateFromPrompt)
+  const configHome = path.join(home, ".config")
+  await mkdir(path.join(configHome, "opencode"), { recursive: true })
+  await writeFile(path.join(configHome, "opencode/opencode.json"), JSON.stringify({
+    model: "scripted/test",
+    providers: {
+      scripted: {
+        name: "Scripted",
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: model.baseURL, apiKey: "test" },
+        models: {
+          test: {
+            name: "Scripted test",
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            limit: { context: 200_000, output: 8_192 },
+          },
+        },
+      },
+    },
+    policies: [
+      { action: "provider.use", resource: "*", effect: "deny" },
+      { action: "provider.use", resource: "scripted", effect: "allow" },
+    ],
+  }))
+
+  const password = crypto.randomUUID()
+  env = {
+    PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
+    HOME: home,
+    XDG_CONFIG_HOME: configHome,
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    XDG_DATA_HOME: path.join(home, ".data"),
+    XDG_STATE_HOME: path.join(home, ".state"),
+    OPENCODE_PASSWORD: password,
+    FAKE_AGY_CALLS: agyCalls,
+  }
+  const git = (...args) => run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd: project, env })
+  await git("init", "-q")
+  await git("add", "-A")
+  await git("commit", "-qm", "fixture")
+
+  server = spawn(opencode, ["serve", "--hostname", "127.0.0.1", "--port", "0"], { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] })
+  serverExit = new Promise((resolve) => server.once("close", resolve))
+  server.on("error", (error) => (serverLog += `\n${error.message}`))
+  server.stdout.on("data", (d) => (serverLog += d))
+  server.stderr.on("data", (d) => (serverLog += d))
+  const url = await until(async () => serverLog.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1], "server URL")
+  cli = (...args) => run(opencode, [...args, "--server", url], { cwd: project, env, timeout: 60_000 })
+  const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+  api = async (route) => {
+    const response = await fetch(`${url}${route}`, { headers: { authorization } })
+    const value = await response.json()
+    if (!response.ok) throw new Error(`${route} ${response.status} ${JSON.stringify(value)}`)
+    return value?.data ?? value
+  }
+})
+
+after(async () => {
+  server?.kill()
+  await serverExit
+  await model?.close()
+  if (root) await rm(root, { recursive: true, force: true })
+})
+
+test("the tarball ships the project layout and nothing internal", () => {
+  for (const file of [
+    "package.json",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "opencode.jsonc",
+    ".opencode/plugins/antigravity-subagents/index.js",
+    ".opencode/plugins/antigravity-subagents/run-agy.mjs",
+    ".agents/agents/opencode-general/agent.md",
+    ".agents/agents/opencode-explore/agent.md",
+    ".agents/plugins/local-search/plugin.json",
+    ".agents/plugins/local-search/mcp_config.json",
+    ".agents/plugins/local-search/search-mcp.mjs",
+    ".opencode/skills/verify-opencode-agy-subagent/SKILL.md",
+    boundary,
+  ]) assert.ok(files.includes(file), `missing ${file}`)
+  const leaked = files.filter((file) =>
+    /^(test|docs|scripts|\.github|\.ruff_cache|node_modules)\//.test(file) || /(^|\/)\.DS_Store$/.test(file))
+  assert.deepEqual(leaked, [])
+})
+
+test("pinned OpenCode 2.4.5 loads the project plugin and hides native General and Explore", async () => {
+  const { stdout: version } = await run(opencode, ["--version"])
+  assert.equal(version.trim(), "opencode v2.4.5")
+  await until(async () =>
+    (await api("/api/plugin")).find(({ id }) => id === "antigravity-subagents")?.state.status === "active", "plugin active")
+  const agents = JSON.parse((await cli("debug", "agents")).stdout).map(({ id }) => id)
+  assert.ok(agents.includes("build"), agents.join(","))
+  assert.ok(!agents.includes("general") && !agents.includes("explore"), agents.join(","))
+  assert.match((await cli("plugin", "list")).stdout, /antigravity-subagents/)
+})
+
+test("headless subagent calls route to agy and continue the same conversation", async () => {
+  const ask = async (prompt, session) => {
+    const { stdout } = await cli("run", "--archived", "--format", "json", "--model", "scripted/test",
+      ...(session ? ["--session", session] : []), prompt)
+    const events = stdout.trim().split("\n").map((line) => JSON.parse(line))
+    assert.deepEqual(events.filter(({ type }) => type === "error"), [])
+    const tools = events.filter(({ type }) => type === "tool_use")
+    assert.equal(tools.length, 1, stdout)
+    return { sessionID: tools[0].sessionID, part: tools[0].part }
+  }
+  const calls = async () => (await readFile(agyCalls, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+
+  const first = await ask("ROUTE_PROBE explore")
+  assert.equal(first.part.tool, "subagent")
+  assert.equal(first.part.state.status, "completed", first.part.state.error)
+  assert.equal(first.part.state.output, "Antigravity explore completed.\nsessionID: opencode-explore-conversation\n\nAGY_REPLY opencode-explore")
+  const offered = model.requests.flatMap((chat) => chat.tools ?? []).filter((entry) => entry.function.name === "subagent")
+  assert.ok(offered.length > 0)
+  for (const tool of offered) assert.deepEqual(tool.function.parameters.properties.agent.enum, ["general", "explore"])
+
+  const [explore] = await calls()
+  assert.equal(explore.cwd, project)
+  assert.equal(explore.tty, false)
+  assert.equal(explore.args[explore.args.indexOf("--agent") + 1], "opencode-explore")
+  assert.ok(explore.args.includes("--sandbox") && explore.args.includes("--disable-slash-commands"))
+  assert.ok(!explore.args.includes("--mode=accept-edits") && !explore.args.includes("--conversation"))
+  assert.ok(explore.args.includes("--print=Delegated task:\nFind ROUTE_TARGET for explore"))
+
+  const next = await ask("ROUTE_PROBE explore opencode-explore-conversation", first.sessionID)
+  assert.equal(next.sessionID, first.sessionID)
+  assert.equal(next.part.state.status, "completed", next.part.state.error)
+  assert.match(next.part.state.output, /^Antigravity explore completed\.\nsessionID: opencode-explore-conversation\n/)
+  const resumed = (await calls()).at(-1)
+  assert.equal(resumed.args[resumed.args.indexOf("--conversation") + 1], "opencode-explore-conversation")
+
+  const general = await ask("ROUTE_PROBE general")
+  assert.equal(general.part.state.status, "completed", general.part.state.error)
+  assert.ok((await calls()).at(-1).args.includes("--mode=accept-edits"))
+  assert.equal((await calls()).length, 3)
+})
+
+test("packaged boundary checks reject bad input and replies before or after agy", async () => {
+  const { stdout } = await run(process.execPath, [path.join(project, boundary), root], {
+    cwd: project,
+    env: { PATH: process.env.PATH, HOME: env.HOME },
+    timeout: 60_000,
+  })
+  assert.equal(stdout.match(/^PASS /gm)?.length, 3, stdout)
+})
+
+test("the packaged search MCP finds visible workspace text with rg", async () => {
+  const child = spawn(process.execPath, [path.join(project, ".agents/plugins/local-search/search-mcp.mjs")], {
+    cwd: root,
+    env: { PATH: process.env.PATH, HOME: env.HOME },
+    stdio: ["pipe", "pipe", "inherit"],
+  })
+  const replies = []
+  let buffered = ""
+  child.stdout.on("data", (chunk) => {
+    buffered += chunk
+    const lines = buffered.split("\n")
+    buffered = lines.pop()
+    replies.push(...lines.map((line) => JSON.parse(line)))
+  })
+  const requests = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {} } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "search_workspace", arguments: { query: "SEARCH_MARKER_7Q" } } },
+  ]
+  child.stdin.write(requests.map((request) => JSON.stringify(request)).join("\n") + "\n")
+  try {
+    await until(async () => replies.length === 3, "search replies")
+  } finally {
+    child.kill()
+  }
+  const byId = Object.fromEntries(replies.map((reply) => [reply.id, reply]))
+  assert.deepEqual(byId[2].result.tools.map(({ name }) => name), ["search_workspace"])
+  assert.notEqual(byId[3].result.isError, true, JSON.stringify(byId[3]))
+  assert.deepEqual(JSON.parse(byId[3].result.content[0].text), {
+    matches: ["./notes/target.txt:2:SEARCH_MARKER_7Q visible"],
+    truncated: false,
+  })
+  assert.equal(await readFile(path.join(project, "notes/target.txt"), "utf8"), "alpha\nSEARCH_MARKER_7Q visible\n")
+})

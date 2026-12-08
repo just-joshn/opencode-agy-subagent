@@ -1,0 +1,91 @@
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, join, resolve } from "node:path"
+
+const manifest = JSON.parse(readFileSync("package.json", "utf8"))
+const version = manifest.version
+const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
+const match = typeof version === "string" && semver.exec(version)
+if (!match || match[4]?.split(".").some((id) => /^0\d+$/.test(id))) {
+  throw new Error(`Invalid release version: ${version}`)
+}
+
+const tag = `v${version}`
+const prerelease = Boolean(match[4])
+let distTag = "latest"
+if (prerelease) {
+  const channel = match[4].split(".")[0]
+  const validChannel = /^[a-zA-Z][0-9a-zA-Z-]*$/.test(channel) && !/^(?:latest|v?\d+|v?x)$/i.test(channel)
+  distTag = validChannel ? channel : "next"
+}
+
+function changelogNotes() {
+  const sections = readFileSync("CHANGELOG.md", "utf8").split(/^## /m).slice(1)
+  const matching = sections.filter((section) => section.split("\n", 1)[0].trim() === version)
+  const notes = matching[0]?.split("\n").slice(1).join("\n").trim()
+  if (matching.length !== 1 || !notes) {
+    throw new Error(`CHANGELOG.md must contain exactly one nonempty section titled "## ${version}"`)
+  }
+  return `${notes}\n`
+}
+
+function output(values) {
+  console.log(JSON.stringify(values))
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(""))
+  }
+}
+
+function previousVersion(before) {
+  if (!before || /^0+$/.test(before)) return undefined
+  if (!/^[a-f0-9]{40}$/.test(before)) throw new Error("Expected a commit SHA for the previous revision")
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
+  if (!git("ls-tree", before, "--", "package.json")) return undefined
+  return JSON.parse(git("show", `${before}:package.json`)).version
+}
+
+function plan() {
+  changelogNotes()
+  const { GITHUB_REF, GITHUB_EVENT_NAME, BEFORE, RELEASE_REQUESTED } = process.env
+  const onMain = GITHUB_REF === "refs/heads/main"
+  const versionPush = onMain && GITHUB_EVENT_NAME === "push"
+  const dispatch = onMain && GITHUB_EVENT_NAME === "workflow_dispatch" && RELEASE_REQUESTED === "true"
+  const unchanged = versionPush && previousVersion(BEFORE) === version
+  output({
+    build: !unchanged,
+    publish: dispatch || (versionPush && !unchanged),
+    version,
+    tag,
+    prerelease,
+    dist_tag: distTag,
+  })
+}
+
+function pack(destination) {
+  if (!destination) throw new Error("Usage: node scripts/release.mjs pack <destination>")
+  const notes = changelogNotes()
+  const directory = resolve(destination)
+  mkdirSync(directory, { recursive: true })
+  const [{ filename, version: packedVersion }] = JSON.parse(execFileSync(
+    "npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", directory], { encoding: "utf8" },
+  ))
+  if (basename(filename) !== filename || packedVersion !== version) {
+    throw new Error("The packed tarball does not match the release manifest")
+  }
+  const sha256 = createHash("sha256").update(readFileSync(join(directory, filename))).digest("hex")
+  writeFileSync(join(directory, "SHA256SUMS.txt"), `${sha256}  ${filename}\n`)
+  writeFileSync(join(directory, "release-notes.md"), notes)
+  output({ tarball: filename, sha256, artifact: `release-${process.env.GITHUB_RUN_ATTEMPT ?? "local"}` })
+}
+
+switch (process.argv[2]) {
+  case "plan":
+    plan()
+    break
+  case "pack":
+    pack(process.argv[3])
+    break
+  default:
+    throw new Error("Usage: node scripts/release.mjs <plan | pack destination>")
+}

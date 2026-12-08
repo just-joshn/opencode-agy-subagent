@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.1.0 (2026-12-07)
+## 0.1.0
 
-- Route OpenCode `general` and `explore` calls to Antigravity CLI `1.5.25` through a project plugin for OpenCode `2.4.5`.
-- Allow General to edit workspace files. Limit Explore to read and search tools. Disable native fallback for both agents.
-- Return a completed response and a conversation ID for follow-up calls. Reject failed subprocesses, invalid or unsuccessful replies, and empty responses.
+- Route `general` and `explore` from OpenCode `2.4.5` to Antigravity CLI `1.5.25`. OpenCode waits for the result. The project disables native fallback for both roles.
+- Allow General to edit files and run commands under its Antigravity policy. Explore can read and search without file-editing or shell tools. Both roles can search visible workspace files with `search_workspace`, which requires Node.js and ripgrep.
+- Enforce OpenCode’s `subagent` permission before delegation. Return a conversation ID that can be resumed by the same role, OpenCode session, and workspace. Reject blank, unknown, or mismatched IDs.
+- Pass delegated prompts as text, including inputs such as `--version` and `/agents`. Reject failed subprocesses, invalid or unsuccessful replies, empty responses, and invalid conversation IDs. Stop delegated processes on cancellation.
+- Document installation and discovery. Add a verification skill for setup, delegation, search, continuation, permissions, errors, and cancellation.
+- Build and test the project bundle in GitHub Actions. Verify the same tarball before publishing it with checksums to GitHub Releases. Support npm Trusted Publishing once configured.
