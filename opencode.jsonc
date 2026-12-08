@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "plugins": [
+    "./.opencode/plugins/antigravity-subagents"
+  ],
+
+  "agents": {
+    "general": {
+      "disabled": true
+    },
+
+    "explore": {
+      "disabled": true
+    }
+  }
+}
