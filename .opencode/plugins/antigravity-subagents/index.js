@@ -1,25 +1,7 @@
-import { execFile } from "node:child_process"
-
-const MAX_BUFFER_BYTES = 16 * 1024 * 1024
-const PRINT_TIMEOUT = "15m"
-
-function execFileAsync(file, args, options) {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, options, (error, stdout, stderr) => {
-      if (error) {
-        error.stdout = stdout
-        error.stderr = stderr
-        reject(error)
-        return
-      }
-
-      resolve({ stdout, stderr })
-    })
-  })
-}
+import { runAgy } from "./run-agy.mjs"
 
 function requireString(value, field) {
-  if (typeof value !== "string" || value.trim().length === 0) {
+  if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
     throw new Error(`Invalid ${field}`)
   }
 
@@ -35,7 +17,7 @@ export default {
         name: "subagent",
 
         description:
-          "Delegate a task to the Antigravity CLI replacement for OpenCode general or explore. Use general for multi-step implementation or research. Use explore for read-only code or web exploration. Pass sessionID only to continue a previous Antigravity conversation.",
+          "Delegate a task to the Antigravity CLI replacement for OpenCode general or explore. Use general for multi-step implementation or research. Use explore for read-only code or web exploration. Pass the returned sessionID only to continue a delegation from the same agent in this OpenCode session.",
 
         input: {
           type: "object",
@@ -53,6 +35,7 @@ export default {
             },
             sessionID: {
               type: "string",
+              minLength: 1,
             },
           },
           required: ["agent", "description", "prompt"],
@@ -77,52 +60,56 @@ export default {
         async execute(input, context) {
           const agent = requireString(input.agent, "agent")
           const prompt = requireString(input.prompt, "prompt")
+          const sessionID = input.sessionID === undefined
+            ? undefined
+            : requireString(input.sessionID, "sessionID")
 
           if (agent !== "general" && agent !== "explore") {
             throw new Error(`Unsupported subagent: ${agent}`)
           }
 
-          const antigravityAgent =
-            agent === "general"
-              ? "opencode-general"
-              : "opencode-explore"
+          await ctx.permission.assert({
+            action: "subagent",
+            resources: [agent],
+            save: [agent],
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source: { type: "tool", messageID: context.messageID, id: context.id },
+          })
+
+          const directory = ctx.location.directory
+          if (sessionID !== undefined) {
+            const owner = await ctx.storage.get(`conversation:${sessionID}`)
+            if (owner?.agent !== agent || owner?.sessionID !== context.sessionID || owner?.directory !== directory) {
+              throw new Error("sessionID does not belong to this agent and OpenCode session")
+            }
+          }
 
           const args = [
             "--agent",
-            antigravityAgent,
+            `opencode-${agent}`,
             "--output-format",
             "json",
             "--print-timeout",
-            PRINT_TIMEOUT,
+            "15m",
             "--sandbox",
+            "--disable-slash-commands",
           ]
 
           if (agent === "general") {
             args.push("--mode=accept-edits")
           }
 
-          if (
-            typeof input.sessionID === "string" &&
-            input.sessionID.trim().length > 0
-          ) {
-            args.push("--conversation", input.sessionID.trim())
+          if (sessionID !== undefined) {
+            args.push("--conversation", sessionID)
           }
 
-          args.push("-p", prompt)
+          args.push(`--print=Delegated task:\n${prompt}`)
 
           let processResult
 
           try {
-            processResult = await execFileAsync("agy", args, {
-              cwd: ctx.location.directory,
-              encoding: "utf8",
-              maxBuffer: MAX_BUFFER_BYTES,
-              signal: context.signal,
-              env: {
-                ...process.env,
-                AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-              },
-            })
+            processResult = await runAgy(args, directory, context.signal)
           } catch (error) {
             const stderr = String(error?.stderr ?? "").trim()
             const stdout = String(error?.stdout ?? "").trim()
@@ -144,6 +131,10 @@ export default {
           try {
             envelope = JSON.parse(stdout)
           } catch {
+            envelope = null
+          }
+
+          if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
             throw new Error(
               `Antigravity ${agent} returned invalid JSON. stderr: ${
                 stderr || "<empty>"
@@ -198,6 +189,17 @@ export default {
             throw new Error(
               `Antigravity ${agent} succeeded without conversation_id`
             )
+          }
+          if (conversationID.includes("\0") || (sessionID !== undefined && conversationID !== sessionID)) {
+            throw new Error(`Antigravity ${agent} returned an invalid conversation_id`)
+          }
+
+          if (sessionID === undefined) {
+            await ctx.storage.set(`conversation:${conversationID}`, {
+              agent,
+              sessionID: context.sessionID,
+              directory,
+            })
           }
 
           return {
