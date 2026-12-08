@@ -26,7 +26,7 @@ async function search(params) {
   const args = params.arguments
   const query = args?.query
   if (typeof query !== "string" || Object.keys(args).length !== 1 ||
-      query.length === 0 || query.length > maxQueryLength || /[\0\r\n]/.test(query)) {
+      !query || [...query].length > maxQueryLength || /[\0\r\n]/.test(query)) {
     throw new Error(`Expected one single-line query of 1 to ${maxQueryLength} characters`)
   }
 
@@ -36,7 +36,7 @@ async function search(params) {
     const result = await exec("rg", [
       "--no-config", "--fixed-strings", "--no-follow", "--glob", "!.*",
       "--line-number", "--with-filename", "--no-heading", "--color=never",
-      "--max-filesize=1M", "--max-columns=300", "--", query, ".",
+      "--max-columns=300", "--", query, ".",
     ], { cwd: workspace, timeout: 5000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 })
     stdout = result.stdout
   } catch (error) {

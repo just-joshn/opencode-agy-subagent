@@ -668,7 +668,21 @@ class Verification:
             self.base / "withheld-bridge"
         )
         config_path = self.work / "opencode.jsonc"
-        config = json.loads(config_path.read_text())
+        sources = json.loads(
+            self.command(
+                "missing-bridge-config", "opencode", "debug", "config", "--standalone"
+            )
+        )
+        config = next(
+            (
+                source["info"]
+                for source in sources
+                if source["type"] == "document"
+                and Path(source["path"]).resolve() == config_path
+            ),
+            None,
+        )
+        require(config is not None, "OpenCode did not load the project config")
         config.pop("plugins", None)
         config_path.write_text(json.dumps(config))
         with self.server("missing-bridge"):

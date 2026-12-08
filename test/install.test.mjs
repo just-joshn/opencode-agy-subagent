@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
@@ -7,11 +8,13 @@ import path from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { setTimeout as delay } from "node:timers/promises"
 
 const run = promisify(execFile)
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const opencode = path.join(repo, "node_modules/.bin/opencode")
 const boundary = ".opencode/skills/verify-opencode-agy-subagent/scripts/boundary.mjs"
+const verifier = ".opencode/skills/verify-opencode-agy-subagent/scripts/verify.py"
 
 const text = (content) =>
   typeof content === "string" ? content
@@ -103,6 +106,16 @@ const fs = require("node:fs")
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.FAKE_AGY_CALLS, JSON.stringify({ args, cwd: process.cwd(), tty: process.stdin.isTTY ?? false }) + "\\n")
 const agent = args[args.indexOf("--agent") + 1]
+if (fs.existsSync("lifecycle-mode")) {
+  const mode = fs.readFileSync("lifecycle-mode", "utf8")
+  const worker = require("node:child_process").spawn(process.execPath, ["-e",
+    "setTimeout(() => require('node:fs').writeFileSync('late-" + mode + "', 'LATE'), 2500)"
+  ], { detached: true, stdio: mode === "interrupt" ? ["ignore", 1, 2] : "ignore" })
+  worker.unref()
+  fs.writeFileSync("agy-pid-" + mode, String(process.pid))
+  process.exitCode = mode === "failure" ? 7 : 0
+  return
+}
 const resumed = args.indexOf("--conversation")
 const conversation_id = resumed === -1 ? agent + "-conversation" : args[resumed + 1]
 process.stdout.write(JSON.stringify({ status: "SUCCESS", conversation_id, response: "AGY_REPLY " + agent }))
@@ -194,8 +207,11 @@ before(async () => {
   const url = await until(async () => serverLog.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1], "server URL")
   cli = (...args) => run(opencode, [...args, "--server", url], { cwd: project, env, timeout: 60_000 })
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  api = async (route) => {
-    const response = await fetch(`${url}${route}`, { headers: { authorization } })
+  api = async (route, options) => {
+    const response = await fetch(`${url}${route}`, {
+      ...options,
+      headers: { authorization, "content-type": "application/json" },
+    })
     const value = await response.json()
     if (!response.ok) throw new Error(`${route} ${response.status} ${JSON.stringify(value)}`)
     return value?.data ?? value
@@ -292,7 +308,83 @@ test("packaged boundary checks reject bad input and replies before or after agy"
   assert.equal(stdout.match(/^PASS /gm)?.length, 3, stdout)
 })
 
+test("a nonzero agy exit stops its detached worker", async () => {
+  await writeFile(path.join(project, "lifecycle-mode"), "failure")
+  const sibling = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], {
+    detached: true,
+    cwd: project,
+    env,
+    stdio: "ignore",
+  })
+  const siblingExit = once(sibling, "exit")
+  const { stdout } = await cli("run", "--archived", "--format", "json", "--model", "scripted/test", "ROUTE_PROBE general")
+  assert.match(stdout, /Antigravity general subprocess failed: agy exited with 7/)
+  await delay(2600)
+  await assert.rejects(readFile(path.join(project, "late-failure")), { code: "ENOENT" })
+  assert.deepEqual(await siblingExit, [0, null])
+})
+
+test("an interrupt stops a detached worker whose agy parent already exited", async () => {
+  await writeFile(path.join(project, "lifecycle-mode"), "interrupt")
+  const parent = await api("/api/session", {
+    method: "POST",
+    body: JSON.stringify({ title: "Interrupt fixture" }),
+  })
+  const pending = cli("run", "--archived", "--format", "json", "--model", "scripted/test",
+    "--session", parent.id, "ROUTE_PROBE general").catch((error) => error)
+  const agyPid = Number(await until(() => readFile(path.join(project, "agy-pid-interrupt"), "utf8"), "agy PID"))
+  await until(async () => {
+    try {
+      process.kill(agyPid, 0)
+      return false
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error
+      return true
+    }
+  }, "agy exit")
+  const result = await api(`/api/session/${parent.id}/interrupt`, { method: "POST" })
+  assert.equal(result.interrupted, true)
+  assert.doesNotMatch((await pending).stdout, /Antigravity general completed/)
+  await delay(2600)
+  await assert.rejects(readFile(path.join(project, "late-interrupt")), { code: "ENOENT" })
+})
+
+test("packed rollback verification accepts comments and trailing commas in JSONC", async () => {
+  const scratch = path.join(root, "rollback-fixture")
+  const evidence = path.join(root, "rollback-evidence")
+  await mkdir(scratch)
+  await run("python3", ["-B", "-c", `
+from pathlib import Path
+import runpy
+import sys
+
+script, scratch, evidence = sys.argv[1:]
+Verification = runpy.run_path(script)["Verification"]
+run = Verification(Path(scratch), Path(evidence), "scripted/test")
+config = run.work / "opencode.jsonc"
+settings = config.read_text().rstrip()
+config.write_text("// project settings\\n" + settings[:-1].rstrip() + ",\\n}\\n")
+run.ask = lambda *args, **kwargs: None
+run.fallback()
+  `, path.join(project, verifier), scratch, evidence], {
+    cwd: project,
+    env: { ...env, PATH: `${path.dirname(opencode)}${path.delimiter}${env.PATH}` },
+    timeout: 60_000,
+  })
+  const agents = async (step) => {
+    const recorded = JSON.parse(await readFile(path.join(evidence, `${step}-agents.json`), "utf8"))
+    return JSON.parse(recorded.stdout).map(({ id }) => id)
+  }
+  const missingBridge = await agents("missing-bridge")
+  assert.ok(!missingBridge.includes("general") && !missingBridge.includes("explore"))
+  const rollback = await agents("rollback")
+  assert.ok(rollback.includes("general") && rollback.includes("explore"))
+})
+
 test("the packaged search MCP finds visible workspace text with rg", async () => {
+  const unicode = "a".repeat(255) + "🙂"
+  await writeFile(path.join(project, "large.txt"), `${"x".repeat(1024 * 1024)}\nLARGE_FILE_MARKER\n`)
+  await writeFile(path.join(project, "unicode.txt"), `${unicode}\n`)
   const child = spawn(process.execPath, [path.join(project, ".agents/plugins/local-search/search-mcp.mjs")], {
     cwd: root,
     env: { PATH: process.env.PATH, HOME: env.HOME },
@@ -306,24 +398,28 @@ test("the packaged search MCP finds visible workspace text with rg", async () =>
     buffered = lines.pop()
     replies.push(...lines.map((line) => JSON.parse(line)))
   })
+  const calls = ["SEARCH_MARKER_7Q", "LARGE_FILE_MARKER", unicode, `${unicode}a`].map((query, index) => ({
+    jsonrpc: "2.0", id: index + 3, method: "tools/call",
+    params: { name: "search_workspace", arguments: { query } },
+  }))
   const requests = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {} } },
     { jsonrpc: "2.0", method: "notifications/initialized" },
     { jsonrpc: "2.0", id: 2, method: "tools/list" },
-    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "search_workspace", arguments: { query: "SEARCH_MARKER_7Q" } } },
+    ...calls,
   ]
   child.stdin.write(requests.map((request) => JSON.stringify(request)).join("\n") + "\n")
   try {
-    await until(async () => replies.length === 3, "search replies")
+    await until(async () => replies.length === 6, "search replies")
   } finally {
     child.kill()
   }
   const byId = Object.fromEntries(replies.map((reply) => [reply.id, reply]))
   assert.deepEqual(byId[2].result.tools.map(({ name }) => name), ["search_workspace"])
-  assert.notEqual(byId[3].result.isError, true, JSON.stringify(byId[3]))
-  assert.deepEqual(JSON.parse(byId[3].result.content[0].text), {
-    matches: ["./notes/target.txt:2:SEARCH_MARKER_7Q visible"],
-    truncated: false,
-  })
+  const matches = (id) => JSON.parse(byId[id].result.content[0].text)
+  assert.deepEqual(matches(3), { matches: ["./notes/target.txt:2:SEARCH_MARKER_7Q visible"], truncated: false })
+  assert.deepEqual(matches(4), { matches: ["./large.txt:2:LARGE_FILE_MARKER"], truncated: false })
+  assert.deepEqual(matches(5), { matches: [`./unicode.txt:1:${unicode}`], truncated: false })
+  assert.equal(byId[6].result.isError, true)
   assert.equal(await readFile(path.join(project, "notes/target.txt"), "utf8"), "alpha\nSEARCH_MARKER_7Q visible\n")
 })

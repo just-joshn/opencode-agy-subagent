@@ -1,7 +1,9 @@
 import { execFile, execFileSync, spawn } from "node:child_process"
+import { randomUUID } from "node:crypto"
 
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 const WINDOWS = process.platform === "win32"
+const RUN_OWNER = "OPENCODE_AGY_RUN"
 
 function kill(pid) {
   try {
@@ -11,32 +13,58 @@ function kill(pid) {
   }
 }
 
-function stopPosixTree(pid) {
+function findOrphans(candidates, owner) {
+  if (candidates.length === 0) return []
+  // Keep process environments in the pipe. Only matching PIDs reach OpenCode.
+  const output = execFileSync("/bin/sh", ["-c", `
+    ps eww -p "$1" -o pid=,command= |
+      awk -v owner="$2" '{ for (i = 2; i <= NF; i++) if ($i == owner) { print $1; break } }'
+  `, "agy-cleanup", candidates.join(","), `${RUN_OWNER}=${owner}`], {
+    encoding: "utf8",
+    timeout: 2000,
+  })
+  return output.trim().split(/\s+/).filter(Boolean).map(Number)
+}
+
+function stopPosixTree(pid, owner, started) {
   try {
-    // agy runs terminal commands in their own process groups.
-    const processes = execFileSync("ps", ["-axo", "pid=,ppid=,pgid="], {
+    const processes = execFileSync("ps", ["-axo", "pid=,ppid=,pgid=,uid=,etime="], {
       encoding: "utf8",
       timeout: 2000,
     })
+    const uid = process.getuid()
+    const maxAge = Math.ceil((performance.now() - started) / 1000)
     const children = new Map()
+    const groups = new Map()
+    const candidates = []
     for (const line of processes.trim().split("\n")) {
-      const [id, parent, group] = line.trim().split(/\s+/).map(Number)
+      const fields = line.trim().split(/\s+/)
+      const [id, parent, group, user] = fields.map(Number)
       if (!children.has(parent)) children.set(parent, [])
-      children.get(parent).push({ id, group })
+      children.get(parent).push(id)
+      groups.set(id, group)
+      if (user !== uid || group === pid || id === process.pid) continue
+      const age = fields[4].split(/[:-]/).reverse().reduce(
+        (seconds, part, index) => seconds + Number(part) * [1, 60, 3600, 86400][index], 0,
+      )
+      if (age <= maxAge) candidates.push(id)
     }
 
-    const descendants = []
-    for (const child of children.get(pid) ?? []) descendants.push(child)
-    for (const { id } of descendants) descendants.push(...(children.get(id) ?? []))
-    for (const { id, group } of descendants.reverse()) {
-      if (group !== pid) kill(id === group ? -group : id)
+    // An exited leader is no longer the parent of its terminal workers.
+    const owned = new Set([pid, ...findOrphans(candidates, owner)])
+    for (const id of owned) {
+      for (const child of children.get(id) ?? []) owned.add(child)
+    }
+    for (const id of [...owned].reverse()) {
+      const group = groups.get(id)
+      if (id !== pid && group !== pid) kill(id === group ? -group : id)
     }
   } finally {
     kill(-pid)
   }
 }
 
-async function stopProcess(child) {
+async function stopProcess(child, owner, started) {
   if (WINDOWS) {
     await new Promise((resolve, reject) => {
       execFile("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { timeout: 5000 }, (error) => {
@@ -51,31 +79,37 @@ async function stopProcess(child) {
     return
   }
 
-  stopPosixTree(child.pid)
+  stopPosixTree(child.pid, owner, started)
 }
 
 export function runAgy(args, directory, signal) {
   signal.throwIfAborted()
 
   return new Promise((resolve, reject) => {
+    const owner = randomUUID()
+    const started = performance.now()
     const child = spawn("agy", args, {
       cwd: directory,
       detached: !WINDOWS,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", [RUN_OWNER]: owner },
     })
     const stdout = []
     const stderr = []
     let failure
     let cleanup
+    let cleanupError
+
+    function startCleanup() {
+      if (!child.pid || cleanup) return
+      cleanup = stopProcess(child, owner, started).catch((error) => { cleanupError = error })
+    }
 
     function stop(error) {
       if (failure) return
       failure = error
-      if (child.pid) cleanup = stopProcess(child).catch((cleanupError) => {
-        failure = new Error(`${error.message}; cleanup failed: ${cleanupError.message}`, { cause: cleanupError })
-      })
+      startCleanup()
     }
 
     function collect(stream, chunks, name) {
@@ -98,6 +132,9 @@ export function runAgy(args, directory, signal) {
     child.once("error", (error) => {
       failure ??= error
     })
+    child.once("exit", (code) => {
+      if (code !== 0) startCleanup()
+    })
     child.once("close", async (code, exitSignal) => {
       signal.removeEventListener("abort", abort)
       await cleanup
@@ -106,10 +143,13 @@ export function runAgy(args, directory, signal) {
         stderr: Buffer.concat(stderr).toString("utf8"),
       }
 
-      if (failure) return reject(failure)
-      if (code !== 0) {
-        return reject(Object.assign(new Error(`agy exited with ${exitSignal ?? code}`), output))
+      const error = failure ?? (code !== 0
+        ? Object.assign(new Error(`agy exited with ${exitSignal ?? code}`), output)
+        : undefined)
+      if (cleanupError) {
+        return reject(new Error(`${error.message}; cleanup failed: ${cleanupError.message}`, { cause: cleanupError }))
       }
+      if (error) return reject(error)
       resolve(output)
     })
   })
