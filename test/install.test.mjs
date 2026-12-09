@@ -310,7 +310,7 @@ test("the tarball ships the project layout and nothing internal", () => {
     ".agents/agents/opencode-explore/agent.md",
     ".agents/plugins/local-search/plugin.json",
     ".agents/plugins/local-search/mcp_config.json",
-    ".agents/plugins/local-search/search-mcp.mjs",
+    ".agents/plugins/local-search/search-mcp.mts",
     ".opencode/skills/verify-opencode-agy-subagent/SKILL.md",
     boundary,
   ]) assert.ok(files.includes(file), `missing ${file}`)
@@ -579,7 +579,7 @@ test("the packaged search MCP finds visible workspace text with rg", async () =>
   const unicode = "a".repeat(255) + "🙂"
   await writeFile(path.join(project, "large.txt"), `${"x".repeat(1024 * 1024)}\nLARGE_FILE_MARKER\n`)
   await writeFile(path.join(project, "unicode.txt"), `${unicode}\n`)
-  const child = spawn(process.execPath, [path.join(project, ".agents/plugins/local-search/search-mcp.mjs")], {
+  const child = spawn(process.execPath, [path.join(project, ".agents/plugins/local-search/search-mcp.mts")], {
     cwd: root,
     env: { PATH: process.env.PATH, HOME: env.HOME },
     stdio: ["pipe", "pipe", "inherit"],

@@ -1,7 +1,7 @@
 const INDEX = ".opencode/plugins/antigravity-subagents/index.ts"
 const MODEL = ".opencode/plugins/antigravity-subagents/language-model.mts"
 const RUN = ".opencode/plugins/antigravity-subagents/run-agy.mts"
-const SEARCH = ".agents/plugins/local-search/search-mcp.mjs"
+const SEARCH = ".agents/plugins/local-search/search-mcp.mts"
 
 export default [
   { promise: "hooks", file: INDEX, find: "session.parentID === undefined ? \"\" : (session.agent ?? \"\")", replace: "(session.agent ?? \"\")", why: "Lets a main session on General run in Antigravity." },

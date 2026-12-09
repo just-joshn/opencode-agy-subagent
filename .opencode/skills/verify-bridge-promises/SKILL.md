@@ -1,13 +1,13 @@
 ---
 name: verify-bridge-promises
-description: Check every case, within stated bounds, of each promise the Antigravity bridge makes (routing, quota fallback, the agy turn stream, agy's sandbox arguments, .env deny lists, workspace search, release planning) against the real code. Use after any change to .opencode/plugins/antigravity-subagents/, .agents/plugins/local-search/search-mcp.mjs, or scripts/release.mjs, and before a release.
+description: Check every case, within stated bounds, of each promise the Antigravity bridge makes (routing, quota fallback, the agy turn stream, agy's sandbox arguments, .env deny lists, workspace search, release planning) against the real code. Use after any change to .opencode/plugins/antigravity-subagents/, .agents/plugins/local-search/search-mcp.mts, or scripts/release.mts, and before a release.
 ---
 
 # Verify the bridge's promises
 
 JavaScript has no verifier that runs on this code, so each promise is checked by exhaustive bounded enumeration against the real modules. Every combination of inputs, event orders, and interruption points inside the stated bound runs through the real code, and an oracle written from the README and CHANGELOG judges the result. A pass covers the bound and the assumptions below, not every possible input.
 
-The plugin runs unmodified. A module hook in `scripts/lib/plugin.mjs` replaces only the `runAgy` and `secretFiles` exports that `index.ts` and `language-model.mts` import, so agy's output, exit, and timing are scripted. The checks refuse to run if the hook did not apply, so they never start the real `agy`. The `.env` and search checks run the real `rg` on generated temporary workspaces. The release check runs `scripts/release.mjs` as a subprocess.
+The plugin runs unmodified. A module hook in `scripts/lib/plugin.mjs` replaces only the `runAgy` and `secretFiles` exports that `index.ts` and `language-model.mts` import, so agy's output, exit, and timing are scripted. The checks refuse to run if the hook did not apply, so they never start the real `agy`. The `.env` and search checks run the real `rg` on generated temporary workspaces. The release check runs `scripts/release.mts` as a subprocess.
 
 ## Run
 
@@ -34,8 +34,8 @@ Sync commit: `9c52346`. At this commit, the checks were confirmed to describe th
 | `stream` | A turn's stream is well formed. It finishes only when agy reported success and exited 0, otherwise it ends with one error naming the cause. It always ends, saves a new conversation first, resumes only a saved one, and stops agy cleanly on cancel or interrupt. | `language-model.mts`: `doStream`, `failure`, `promptText`, `usage`. `index.ts`: the `sdk` hook and conversations. | 78,220 cases. Up to 2 of 7 non-result lines, then one of 7 results or none, 3 exits, a cancel or interrupt before every event, a same-tick exit-and-cancel race, 5 session/storage modes, spawn failure, abort before start. |
 | `agy-call` | agy always starts as the agent's profile, with `--sandbox`, `--mode=accept-edits`, workspace-only settings, and a deny rule for every secret file. It gets the requested model and effort or the agent defaults, and the prompt goes unchanged on stdin, never in argv. | `run-agy.mts`: `agyCall`, `AGENTS`, `MODELS` | 42,874 cases. Every agent × listed model × effort × conversation × subset of 7 tricky secret paths, and every prompt of up to 3 of 11 characters plus flag-like and 2 MB prompts. |
 | `secret-files` | Every workspace path that reaches a `.env` or `.env.*` file other than `.env.example` is denied, or the turn fails. `node_modules` and `.git` may be skipped. | `run-agy.mts`: `secretFiles` | 611 paths. 10 names × 11 directories, as files, symlinks into and out of the workspace, and through symlinked directories, plus an unreadable directory. |
-| `search` | `search_workspace` accepts exactly one single-line query of 1 to 256 characters. It returns at most 100 lines, flagged when cut, only from visible, non-ignored, non-symlinked workspace files, and changes nothing. | `.agents/plugins/local-search/search-mcp.mjs` | 841 cases. Every query of up to 3 of 9 characters, the length boundaries, 7 argument shapes, 12 file placements, and 99, 100, 101, or 64 KiB of matches. |
-| `release` | Versions are SemVer without build metadata. Notes come from the one matching `##` section, skipping headings inside code fences. Only a changed main push or an explicit main dispatch publishes. | `scripts/release.mjs` | 1,967 cases. See the bounds comment at the top of `scripts/promises/release.mjs`. |
+| `search` | `search_workspace` accepts exactly one single-line query of 1 to 256 characters. It returns at most 100 lines, flagged when cut, only from visible, non-ignored, non-symlinked workspace files, and changes nothing. | `.agents/plugins/local-search/search-mcp.mts` | 841 cases. Every query of up to 3 of 9 characters, the length boundaries, 7 argument shapes, 12 file placements, and 99, 100, 101, or 64 KiB of matches. |
+| `release` | Versions are SemVer without build metadata. Notes come from the one matching `##` section, skipping headings inside code fences. Only a changed main push or an explicit main dispatch publishes. | `scripts/release.mts` | 1,967 cases. See the bounds comment at the top of `scripts/promises/release.mjs`. |
 
 Assumptions:
 

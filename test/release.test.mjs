@@ -7,7 +7,7 @@ import { delimiter, join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-const planner = fileURLToPath(new URL("../scripts/release.mjs", import.meta.url))
+const planner = fileURLToPath(new URL("../scripts/release.mts", import.meta.url))
 const publisher = fileURLToPath(new URL("../scripts/publish-release.sh", import.meta.url))
 const project = "just-joshn/opencode-agy-subagent"
 const revision = "a".repeat(40)

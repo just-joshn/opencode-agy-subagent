@@ -560,7 +560,7 @@ class Verification:
         output = self.command(
             "mcp-search-boundary",
             "node",
-            ".agents/plugins/local-search/search-mcp.mjs",
+            ".agents/plugins/local-search/search-mcp.mts",
             input_text=payload,
         )
         for line in output.splitlines():

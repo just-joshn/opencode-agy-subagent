@@ -44,7 +44,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           RELEASE_REQUESTED: ${{ inputs.publish }}
-        run: node scripts/release.mjs plan
+        run: node scripts/release.mts plan
       - name: Pack once
         if: steps.plan.outputs.build == 'true'
         id: pack

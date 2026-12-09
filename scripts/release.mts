@@ -26,9 +26,14 @@ if (prerelease) {
   distTag = validChannel ? channel : "next"
 }
 
-function changelogNotes() {
-  const sections = []
-  let fenceEnd
+interface Section {
+  readonly title: string
+  readonly lines: string[]
+}
+
+function changelogNotes(): string {
+  const sections: Section[] = []
+  let fenceEnd: RegExp | undefined
   for (const line of readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/)) {
     if (fenceEnd) {
       if (fenceEnd.test(line)) fenceEnd = undefined
@@ -52,17 +57,17 @@ function changelogNotes() {
   return `${notes}\n`
 }
 
-function output(values) {
+function output(values: Record<string, string | boolean>) {
   console.log(JSON.stringify(values))
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(""))
   }
 }
 
-function previousVersion(before) {
+function previousVersion(before: string | undefined): string | undefined {
   if (!before || /^0+$/.test(before)) return undefined
   if (!/^[a-f0-9]{40}$/.test(before)) throw new Error("Expected a commit SHA for the previous revision")
-  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim()
+  const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim()
   if (!git("ls-tree", before, "--", "package.json")) return undefined
   return JSON.parse(git("show", `${before}:package.json`)).version
 }
@@ -84,12 +89,12 @@ function plan() {
   })
 }
 
-function pack(destination) {
-  if (!destination) throw new Error("Usage: node scripts/release.mjs pack <destination>")
+function pack(destination: string | undefined) {
+  if (!destination) throw new Error("Usage: node scripts/release.mts pack <destination>")
   const notes = changelogNotes()
   const directory = resolve(destination)
   mkdirSync(directory, { recursive: true })
-  const [{ filename, version: packedVersion }] = JSON.parse(execFileSync(
+  const [{ filename, version: packedVersion }]: { filename: string; version: string }[] = JSON.parse(execFileSync(
     "npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", directory], { encoding: "utf8" },
   ))
   if (basename(filename) !== filename || packedVersion !== version) {
@@ -109,5 +114,5 @@ switch (process.argv[2]) {
     pack(process.argv[3])
     break
   default:
-    throw new Error("Usage: node scripts/release.mjs <plan | pack destination>")
+    throw new Error("Usage: node scripts/release.mts <plan | pack destination>")
 }

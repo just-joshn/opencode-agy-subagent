@@ -163,9 +163,9 @@ export default {
   id: "release",
   promise: "The release planner accepts only SemVer versions without build metadata, takes the notes from the one matching changelog section while ignoring headings inside code fences, and publishes only a changed main push or an explicit main dispatch.",
   harm: "A wrong plan publishes a version npm rewrites, ships truncated or wrong release notes, or skips or repeats a release.",
-  covers: ["scripts/release.mjs"],
+  covers: ["scripts/release.mts"],
   async check(code) {
-    const planner = join(code, "scripts/release.mjs")
+    const planner = join(code, "scripts/release.mts")
     const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")))
     const env = { ...gitEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GITHUB_OUTPUT: "",
       GITHUB_REF: "", GITHUB_EVENT_NAME: "", BEFORE: "", RELEASE_REQUESTED: "", NODE_OPTIONS: "" }

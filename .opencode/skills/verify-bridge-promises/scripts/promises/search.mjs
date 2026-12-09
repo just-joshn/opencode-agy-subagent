@@ -25,7 +25,7 @@ const PLACES = {
 function workspace() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "verify-search-")))
   const work = join(root, "workspace")
-  const server = join(work, ".agents/plugins/local-search/search-mcp.mjs")
+  const server = join(work, ".agents/plugins/local-search/search-mcp.mts")
   mkdirSync(dirname(server), { recursive: true })
   writeFileSync(join(root, "outside.txt"), `${NEEDLE} outside\n`)
   execFileSync("git", ["init", "-q"], { cwd: work })
@@ -81,12 +81,12 @@ export default {
   id: "search",
   promise: "search_workspace accepts exactly one single-line query of 1 to 256 characters, and returns at most 100 matching lines, flagged when cut short, only from visible, non-ignored, non-symlinked files inside the workspace, without changing any file.",
   harm: "A leaky search shows Explore hidden or ignored files, or files outside the workspace, and a broken validator lets malformed input reach ripgrep.",
-  covers: [".agents/plugins/local-search/search-mcp.mjs"],
+  covers: [".agents/plugins/local-search/search-mcp.mts"],
   async check(code) {
     const bad = failures()
     let cases = 0
     const { root, work, server } = workspace()
-    copyFileSync(join(code, ".agents/plugins/local-search/search-mcp.mjs"), server)
+    copyFileSync(join(code, ".agents/plugins/local-search/search-mcp.mts"), server)
     try {
       const shapes = [{}, { query: 5 }, { query: "a", extra: 1 }, null, "omit", { query: ["a"] }, { query: "" }]
       const queries = [""]
