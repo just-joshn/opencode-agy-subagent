@@ -1,0 +1,44 @@
+{
+  "name": "@justjoshn/opencode-agy-subagent",
+  "version": "0.1.0",
+  "description": "Project bundle for delegating OpenCode subagents to Antigravity CLI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/just-joshn/opencode-agy-subagent.git"
+  },
+  "files": [
+    ".agents/agents/opencode-explore",
+    ".agents/agents/opencode-general",
+    ".agents/plugins/local-search",
+    ".opencode/plugins/antigravity-subagents",
+    ".opencode/skills/verify-opencode-agy-subagent",
+    "CHANGELOG.md"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "tsc && node --test --experimental-test-coverage --test-coverage-include='.opencode/plugins/**' --test-coverage-include='.agents/plugins/**' --test-coverage-include='scripts/**' --test-coverage-branches=80",
+    "pack:release": "node scripts/release.mts pack",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "3.0.19",
+    "@opencode/cli": "2.4.6",
+    "@opencode/plugin": "2.4.6",
+    "@types/json-schema": "7.0.15",
+    "@types/node": "26.6.11",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  }
+}

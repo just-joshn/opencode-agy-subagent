@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "options": {
+    "typeAware": true
+  },
+  "rules": {
+    "typescript/no-floating-promises": [
+      "error",
+      { "allowForKnownSafeCalls": [{ "from": "package", "name": "test", "package": "node:test" }] }
+    ],
+    "typescript/no-misused-spread": [
+      "error",
+      { "allow": [{ "from": "package", "name": "Info", "package": "@opencode/schema" }] }
+    ]
+  },
+  "env": {
+    "builtin": true
+  }
+}
