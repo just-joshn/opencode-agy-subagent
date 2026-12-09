@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Project bundle for delegating OpenCode subagents to Antigravity CLI",
   "license": "MIT",
+  "type": "module",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/just-joshn/opencode-agy-subagent.git"
@@ -16,12 +17,17 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --test",
-    "pack:release": "node scripts/release.mjs pack"
+    "typecheck": "tsc",
+    "test": "tsc && node --test",
+    "pack:release": "node scripts/release.mts pack"
   },
   "devDependencies": {
+    "@ai-sdk/provider": "3.0.19",
     "@opencode/cli": "2.4.6",
-    "@opencode/plugin": "2.4.6"
+    "@opencode/plugin": "2.4.6",
+    "@types/json-schema": "7.0.15",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
   },
   "publishConfig": {
     "access": "public",

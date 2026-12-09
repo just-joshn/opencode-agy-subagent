@@ -34,7 +34,7 @@ export default {
   id: "quota",
   promise: "Before General or Explore starts, the plugin reads agy usage for the model's quota group, reuses a reading with quota left for under a minute and an exhausted reading until its reset time, rereads after a turn fails on quota, and runs in OpenCode exactly when the reading it used says that group is exhausted.",
   harm: "A stale reading either sends tasks to an exhausted Antigravity quota, where every turn fails, or keeps tasks in OpenCode after quota returns.",
-  covers: [".opencode/plugins/antigravity-subagents/index.js: exhausted, quota map, quotaFailed", ".opencode/plugins/antigravity-subagents/run-agy.mjs: exhaustedBucket", ".opencode/plugins/antigravity-subagents/language-model.mjs: QUOTA_ERROR, fail"],
+  covers: [".opencode/plugins/antigravity-subagents/index.ts: exhausted, quota map, quotaFailed", ".opencode/plugins/antigravity-subagents/run-agy.mts: exhaustedBucket", ".opencode/plugins/antigravity-subagents/language-model.mts: QUOTA_ERROR, fail"],
   async check(code) {
     const { bridge, agy, model } = await load(code)
     const bad = failures()

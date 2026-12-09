@@ -410,7 +410,7 @@ class Verification:
                 "-e",
                 "const { agyCall } = await import(process.argv[1]);"
                 "console.log(JSON.stringify(agyCall(process.argv[2], { prompt: process.argv[3] })))",
-                str(self.work / f".opencode/plugins/{SERVER}/run-agy.mjs"),
+                str(self.work / f".opencode/plugins/{SERVER}/run-agy.mts"),
                 agent,
                 prompt,
             )

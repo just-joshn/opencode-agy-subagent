@@ -41,7 +41,7 @@ export default {
   id: "hooks",
   promise: "Only General and Explore child sessions run on Antigravity models; their turns are never retried, their titles never start agy, other providers see Antigravity tool steps as text, and General and Explore default to their Antigravity models.",
   harm: "Another agent or a main session would spend Antigravity turns under the wrong profile, a retry would repeat file edits, and another provider would reject Antigravity's tool rows.",
-  covers: [".opencode/plugins/antigravity-subagents/index.js: model.request, title, context, compaction, retry, agent.transform, provider.transform, withoutAntigravityTools", ".opencode/plugins/antigravity-subagents/language-model.mjs: the agent guard in doStream"],
+  covers: [".opencode/plugins/antigravity-subagents/index.ts: model.request, title, context, compaction, retry, agent.transform, provider.transform, withoutAntigravityTools", ".opencode/plugins/antigravity-subagents/language-model.mts: the agent guard in doStream"],
   async check(code) {
     const { bridge, agy, model, real } = await load(code)
     const bad = failures()

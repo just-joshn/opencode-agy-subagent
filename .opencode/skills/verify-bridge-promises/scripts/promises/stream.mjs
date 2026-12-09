@@ -281,7 +281,7 @@ export default {
   id: "stream",
   promise: "Each General or Explore turn streams agy's text and tool steps as a well-formed stream that ends with one finish only when agy reported success and exited cleanly, and otherwise with one error that names the cause; it always ends, saves a new conversation before ending, resumes only a saved one, and stops agy cleanly when cancelled or interrupted.",
   harm: "A wrong outcome tells the parent a failed or denied task succeeded, a hang blocks the parent forever, and a lost conversation makes the next continuation start over.",
-  covers: [".opencode/plugins/antigravity-subagents/language-model.mjs: doStream, failure, promptText, usage", ".opencode/plugins/antigravity-subagents/index.js: aisdk sdk hook, conversations", ".opencode/plugins/antigravity-subagents/run-agy.mjs: runAgy contract (modeled by the fake: lines until abort or exit, reject on nonzero exit, abort, or spawn error)"],
+  covers: [".opencode/plugins/antigravity-subagents/language-model.mts: doStream, failure, promptText, usage", ".opencode/plugins/antigravity-subagents/index.ts: aisdk sdk hook, conversations", ".opencode/plugins/antigravity-subagents/run-agy.mts: runAgy contract (modeled by the fake: lines until abort or exit, reject on nonzero exit, abort, or spawn error)"],
   async check(code) {
     const loaded = await load(code)
     loaded.agy.secrets = async () => []

@@ -52,9 +52,9 @@ export default {
   id: "secret-files",
   promise: "Before each turn, every path in the workspace that reaches a .env or .env.* file other than .env.example is on agy's deny list, or the turn fails; node_modules and .git may be skipped.",
   harm: "A .env path missing from the deny list lets Antigravity read the user's secrets and send them to a model.",
-  covers: [".opencode/plugins/antigravity-subagents/run-agy.mjs: secretFiles"],
+  covers: [".opencode/plugins/antigravity-subagents/run-agy.mts: secretFiles"],
   async check(code) {
-    const { secretFiles } = await import(pathToFileURL(join(code, ".opencode/plugins/antigravity-subagents/run-agy.mjs")))
+    const { secretFiles } = await import(pathToFileURL(join(code, ".opencode/plugins/antigravity-subagents/run-agy.mts")))
     const bad = failures()
     let cases = 0
     const { root, workspace, paths } = tree()

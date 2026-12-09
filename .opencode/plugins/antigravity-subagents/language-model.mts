@@ -1,4 +1,14 @@
-import { AGENTS, agyCall, runAgy, secretFiles } from "./run-agy.mjs"
+import type {
+  JSONValue,
+  LanguageModelV3,
+  LanguageModelV3CallOptions,
+  LanguageModelV3Prompt,
+  LanguageModelV3StreamPart,
+  LanguageModelV3StreamResult,
+  LanguageModelV3ToolResult,
+  LanguageModelV3Usage,
+} from "@ai-sdk/provider"
+import { type AgentID, agyCall, isAgent, runAgy, secretFiles } from "./run-agy.mts"
 
 export const PROVIDER = "antigravity"
 export const SESSION_HEADER = "x-opencode-session-id"
@@ -9,21 +19,69 @@ export const TOOL_PREFIX = "antigravity-"
 
 const QUOTA_ERROR = /quota|RESOURCE_EXHAUSTED|prepaid balance/i
 
-const textOf = (content) =>
+/** Where each OpenCode session's Antigravity conversation is kept, per agent. */
+export interface Conversations {
+  get(session: string, agent: AgentID): Promise<string | undefined>
+  set(session: string, agent: AgentID, conversation: string): Promise<void>
+}
+
+export interface AntigravityModelOptions {
+  readonly directory: string
+  readonly conversations: Conversations
+  readonly readable: () => Promise<string[]>
+  readonly quotaFailed: () => void
+}
+
+interface AgyTokens {
+  readonly input_tokens?: number
+  readonly cache_read_tokens?: number
+  readonly output_tokens?: number
+  readonly thinking_tokens?: number
+}
+
+interface AgyResult {
+  readonly status?: string
+  readonly error?: string
+  readonly response?: string
+  readonly denied_actions?: readonly { readonly action: string }[]
+  readonly usage?: AgyTokens
+}
+
+interface AgyStep {
+  readonly step_type: string
+  readonly step_index: number
+  readonly text_delta?: string
+  readonly state: string
+  readonly conversation_id: string
+  readonly tool_name: string
+  readonly tool_info?: { readonly parameters?: JSONValue; readonly output?: NonNullable<JSONValue> }
+}
+
+/** One line of `agy --output-format stream-json`. */
+interface AgyEvent {
+  readonly event?: string
+  readonly conversation_id?: string
+  readonly step_update?: AgyStep
+  readonly result?: AgyResult
+}
+
+type Turn = LanguageModelV3Prompt[number]
+
+const textOf = (content: Turn["content"]) =>
   typeof content === "string"
     ? content
-    : content.filter((part) => part.type === "text").map((part) => part.text).join("\n")
+    : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 
 // A resumed conversation already holds the history, so it only needs the newest user turn.
 // A fresh one gets the whole transcript, for example after an OpenCode fallback ran earlier turns.
-function promptText(prompt, resumed) {
+function promptText(prompt: LanguageModelV3Prompt, resumed: boolean) {
   const turns = prompt.filter(({ role }) => role !== "tool")
   const latest = turns.findLast(({ role }) => role === "user")
-  if (resumed || turns.filter(({ role }) => role !== "system").length === 1) return textOf(latest.content)
+  if (resumed || turns.filter(({ role }) => role !== "system").length === 1) return textOf(latest?.content ?? "")
   return turns.map(({ role, content }) => `${role}:\n${textOf(content)}`).join("\n\n")
 }
 
-function usage(tokens = {}) {
+function usage(tokens: AgyTokens = {}): LanguageModelV3Usage {
   return {
     inputTokens: {
       total: tokens.input_tokens,
@@ -35,7 +93,7 @@ function usage(tokens = {}) {
   }
 }
 
-function failure(result) {
+function failure(result: AgyResult) {
   if (result.status !== "SUCCESS") return result.error || `agy status ${result.status ?? "missing"}`
   const reply = result.response?.trim()
   const denied = result.denied_actions?.map(({ action }) => action).join(", ")
@@ -52,26 +110,30 @@ function failure(result) {
  * another agent, that agent starts its own conversation from the transcript, under its own profile. Antigravity runs its own tools; they
  * appear as provider-executed calls, and OpenCode's tools are never called.
  */
-export function antigravityModel(model, { directory, conversations, readable, quotaFailed }) {
+export function antigravityModel(
+  model: string,
+  { directory, conversations, readable, quotaFailed }: AntigravityModelOptions,
+): LanguageModelV3 {
   return {
     specificationVersion: "v3",
     provider: PROVIDER,
     modelId: model,
     supportedUrls: {},
 
-    async doGenerate() {
+    async doGenerate(): Promise<never> {
       throw new Error("Antigravity models only support streaming")
     },
 
-    async doStream(options) {
+    async doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
       const headers = options.headers ?? {}
       const agent = headers[AGENT_HEADER]
-      if (!Object.hasOwn(AGENTS, agent)) {
+      if (!isAgent(agent)) {
         throw new Error(
           `Antigravity models run only for the General and Explore subagents. Choose another model for ${agent || "this session"}.`
         )
       }
-      const effort = options.providerOptions?.[PROVIDER]?.effort
+      const configured = options.providerOptions?.[PROVIDER]?.effort
+      const effort = typeof configured === "string" ? configured : undefined
       const session = headers[SESSION_HEADER]
       const primary = headers[KIND_HEADER] === "primary" && session !== undefined
       const conversation = primary ? await conversations.get(session, agent) : undefined
@@ -81,33 +143,33 @@ export function antigravityModel(model, { directory, conversations, readable, qu
       const abort = new AbortController()
       const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, abort.signal]) : abort.signal
 
-      let task
-      const stream = new ReadableStream({
+      let task: Promise<void> | undefined
+      const stream = new ReadableStream<LanguageModelV3StreamPart>({
         start(controller) {
           let finished = false
-          let succeeded
+          let succeeded: AgyResult | undefined
           let streamed = false
-          let open
+          let open: string | undefined
           const close = () => {
             if (open !== undefined) controller.enqueue({ type: "text-end", id: open })
             open = undefined
           }
-          const fail = (message) => {
+          const fail = (message: string) => {
             if (finished) return
             finished = true
             if (QUOTA_ERROR.test(message)) quotaFailed()
             controller.enqueue({ type: "error", error: new Error(`Antigravity ${agent}: ${message}`) })
           }
-          const pending = []
+          const pending: Promise<void>[] = []
 
-          const onLine = (line) => {
-            let event
+          const onLine = (line: string) => {
+            let event: AgyEvent
             try {
               event = JSON.parse(line)
             } catch {
               return
             }
-            if (event.event === "init" && primary && conversation === undefined) {
+            if (event.event === "init" && primary && conversation === undefined && event.conversation_id !== undefined) {
               pending.push(conversations.set(session, agent, event.conversation_id))
             }
             const step = event.step_update
@@ -131,22 +193,23 @@ export function antigravityModel(model, { directory, conversations, readable, qu
                 input: JSON.stringify(step.tool_info?.parameters ?? {}),
                 providerExecuted: true,
               })
-              controller.enqueue({
+              const result: LanguageModelV3ToolResult & { providerExecuted: true } = {
                 type: "tool-result",
                 toolCallId,
                 toolName: step.tool_name,
                 result: step.tool_info?.output ?? step.state,
                 isError: step.state !== "DONE",
                 providerExecuted: true,
-              })
+              }
+              controller.enqueue(result)
             }
-            if (event.event === "result") {
+            if (event.event === "result" && event.result !== undefined) {
               close()
               const problem = failure(event.result)
               if (problem) return fail(problem)
               if (!streamed) {
                 controller.enqueue({ type: "text-start", id: "response" })
-                controller.enqueue({ type: "text-delta", id: "response", delta: event.result.response })
+                controller.enqueue({ type: "text-delta", id: "response", delta: event.result.response ?? "" })
                 controller.enqueue({ type: "text-end", id: "response" })
               }
               // The turn finishes only when agy also exits cleanly.
@@ -166,7 +229,7 @@ export function antigravityModel(model, { directory, conversations, readable, qu
                   usage: usage(succeeded.usage),
                 })
               },
-              (error) => {
+              (error: Error & { stderr?: string }) => {
                 if (!signal.aborted) fail(String(error?.stderr ?? "").trim() || error.message)
               },
             )

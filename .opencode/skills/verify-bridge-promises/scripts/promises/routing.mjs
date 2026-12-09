@@ -95,7 +95,7 @@ export default {
   id: "routing",
   promise: "A subagent call runs General or Explore on its configured Antigravity model, or on an OpenCode model when that model's quota is exhausted, leaves every other call alone, and tells the caller when it ignored or replaced the requested model.",
   harm: "A wrong route runs the task on a model the user did not choose, spends exhausted quota, or hides from the parent why the task ran elsewhere.",
-  covers: [".opencode/plugins/antigravity-subagents/index.js: execute.before, execute.after, exhausted, formatModel, prepend"],
+  covers: [".opencode/plugins/antigravity-subagents/index.ts: execute.before, execute.after, exhausted, formatModel, prepend"],
   async check(code) {
     const { bridge, agy } = await load(code)
     const bad = failures()

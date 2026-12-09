@@ -60,9 +60,9 @@ export default {
   id: "agy-call",
   promise: "Every turn starts agy as the agent's profile, sandboxed, in accept-edits mode, with workspace-only session settings that deny each listed secret file, on the requested model and effort (or the agent's defaults), and delivers the prompt unchanged on standard input, never as an argument.",
   harm: "A missing guard lets Antigravity read outside the workspace, read .env files, or run unsandboxed; a prompt in argv can be parsed as a flag.",
-  covers: [".opencode/plugins/antigravity-subagents/run-agy.mjs: agyCall, AGENTS, MODELS"],
+  covers: [".opencode/plugins/antigravity-subagents/run-agy.mts: agyCall, AGENTS, MODELS"],
   async check(code) {
-    const { agyCall, MODELS } = await import(pathToFileURL(join(code, ".opencode/plugins/antigravity-subagents/run-agy.mjs")))
+    const { agyCall, MODELS } = await import(pathToFileURL(join(code, ".opencode/plugins/antigravity-subagents/run-agy.mts")))
     const bad = failures()
     let cases = 0
     const run = (spec) => {

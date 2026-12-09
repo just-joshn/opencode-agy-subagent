@@ -11,7 +11,7 @@ const redirected = new Set()
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "./run-agy.mjs" && pluginURL && context.parentURL?.startsWith(pluginURL)) {
+    if (specifier === "./run-agy.mts" && pluginURL && context.parentURL?.startsWith(pluginURL)) {
       redirected.add(context.parentURL.slice(pluginURL.length))
       return { url: fakeFor(new URL(specifier, context.parentURL).href), shortCircuit: true }
     }
@@ -21,13 +21,13 @@ registerHooks({
 
 export async function load(code) {
   pluginURL = pathToFileURL(join(realpathSync(code), ".opencode/plugins/antigravity-subagents") + "/").href
-  const { default: bridge } = await import(`${pluginURL}index.js`)
-  const model = await import(`${pluginURL}language-model.mjs`)
-  if (!redirected.has("index.js") || !redirected.has("language-model.mjs")) {
+  const { default: bridge } = await import(`${pluginURL}index.ts`)
+  const model = await import(`${pluginURL}language-model.mts`)
+  if (!redirected.has("index.ts") || !redirected.has("language-model.mts")) {
     throw new Error(`The scripted agy was not installed for ${pluginURL}; refusing to run checks that could start the real agy.`)
   }
-  const { agy } = await import(fakeFor(`${pluginURL}run-agy.mjs`))
-  const real = await import(`${pluginURL}run-agy.mjs`)
+  const { agy } = await import(fakeFor(`${pluginURL}run-agy.mts`))
+  const real = await import(`${pluginURL}run-agy.mts`)
   return { bridge, model, agy, real }
 }
 
