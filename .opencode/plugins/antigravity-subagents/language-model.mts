@@ -19,7 +19,7 @@ export const TOOL_PREFIX = "antigravity-";
 
 const QUOTA_ERROR = /quota|RESOURCE_EXHAUSTED|prepaid balance/i;
 
-/** Where each OpenCode session's Antigravity conversation is kept, per agent. */
+/** Each OpenCode session's Antigravity conversation, tagged with the agent that started it. */
 export interface Conversations {
   get(session: string, agent: AgentID): Promise<string | undefined>;
   set(session: string, agent: AgentID, conversation: string): Promise<void>;
@@ -60,7 +60,6 @@ interface AgyStep {
   };
 }
 
-/** One line of `agy --output-format stream-json`. */
 interface AgyEvent {
   readonly event?: string;
   readonly conversation_id?: string;
@@ -115,9 +114,9 @@ function failure(result: AgyResult) {
 
 /**
  * An AI SDK language model whose turns run in Antigravity CLI under the calling agent's profile. Each OpenCode
- * session keeps one Antigravity conversation per agent, so later turns resume it. After OpenCode switches a child to
- * another agent, that agent starts its own conversation from the transcript, under its own profile. Antigravity runs its own tools; they
- * appear as provider-executed calls, and OpenCode's tools are never called.
+ * session keeps the Antigravity conversation of its current agent, so later turns resume it. After OpenCode switches a
+ * child to another agent, that agent starts a new conversation from the transcript, under its own profile. Antigravity
+ * runs its own tools. They appear as provider-executed calls, and OpenCode's tools are never called.
  */
 export function antigravityModel(
   model: string,

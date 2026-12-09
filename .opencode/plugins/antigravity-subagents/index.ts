@@ -121,7 +121,6 @@ export default Plugin.define({
 
     const conversations: Conversations = {
       get: async (session, agent) => {
-        // Only this plugin writes these entries.
         const stored = (await ctx.storage.get(`conversation:${session}`)) as
           | { agent: AgentID; conversation: string }
           | undefined;
@@ -241,7 +240,6 @@ export default Plugin.define({
       if (!isSubagentCall(event.tool, input)) return;
       const configured = (await ctx.agent.get({ agentID: input.agent })).data.model;
       if (configured?.providerID !== PROVIDER) return;
-      // A child that already runs in OpenCode stays there, and OpenCode applies any requested model.
       if (input.sessionID !== undefined) {
         const child = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined);
         if (child !== undefined && child.model?.providerID !== PROVIDER) return;

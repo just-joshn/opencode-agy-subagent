@@ -183,7 +183,6 @@ async function startScriptedModel(script: (chat: ChatRequest) => ScriptedReply |
   };
 }
 
-// The parent model delegates whatever the latest user turn names, then acknowledges every later turn.
 function delegateFromPrompt(chat: ChatRequest): ScriptedReply | undefined {
   const last = chat.messages.at(-1);
   if (last?.role !== "user") return { text: "PARENT_DONE" };
@@ -421,7 +420,6 @@ const texts = (messages: readonly SessionMessage[]) =>
       (message.content ?? []).flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])),
     );
 
-// Prompts the parent through the server, as the TUI does, and waits for the delegated child session to finish.
 async function delegate(prompt: string, parent?: string) {
   parent ??= (
     await api<SessionInfo>("/api/session", {
@@ -809,7 +807,6 @@ test("out of Antigravity quota, General and Explore run in OpenCode on the calle
     assert.equal(requested.child.agent, "explore");
     assert.equal(`${requested.child.model.providerID}/${requested.child.model.id}`, "scripted/alt");
 
-    // The Antigravity child's transcript, tool rows included, moves to OpenCode with it.
     const moved = await delegate(`ROUTE_PROBE general ${healthy.child.id}`, healthy.parent);
     assert.equal(moved.child.id, healthy.child.id);
     assert.equal(moved.child.agent, "general");

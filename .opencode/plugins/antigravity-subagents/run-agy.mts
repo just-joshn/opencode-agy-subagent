@@ -46,7 +46,6 @@ export const MODELS: Readonly<Record<string, ModelInfo>> = {
 
 export type AgentID = "general" | "explore";
 
-// The OpenCode agents that run in Antigravity, each with its profile's default model.
 export const AGENTS: Readonly<
   Record<AgentID, { readonly model: string; readonly effort: Effort }>
 > = {
@@ -121,7 +120,7 @@ export async function secretFiles(directory: string): Promise<string[]> {
 }
 
 /**
- * The agy arguments and standard input for one turn. The prompt goes to standard input, which has no size limit.
+ * The agy arguments and standard input for one turn. The prompt goes to standard input, which avoids the argument size limit.
  * An explicit model runs at the given effort only; the defaults apply when neither is given.
  */
 export function agyCall(
