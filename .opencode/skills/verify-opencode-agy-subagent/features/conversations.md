@@ -14,7 +14,7 @@ The caller can pass a child's `sessionID` to the same agent from the same parent
 - Ask a subagent for an initial answer, then give OpenCode the same agent and the child's `sessionID` in a follow-up.
 - Open the child from the Subagents tab to read its transcript.
 
-## Driving it with verify.py
+## Driving it with verify.mts
 
 Preconditions: Doctor passed. Both parent and child sessions must be created during this run.
 

@@ -17,7 +17,7 @@ OpenCode applies the caller's delegation policy before starting Antigravity. Inv
 - Use an invalid continuation or prompt such as `--version` or `/agents` as the delegated input.
 - Run the bridge in a project where an Antigravity profile is missing.
 
-## Driving it with verify.py
+## Driving it with verify.mts
 
 Preconditions: Doctor passed and there is no saved approval in the fresh fixture.
 

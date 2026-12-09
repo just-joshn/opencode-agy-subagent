@@ -14,7 +14,7 @@ Both agents can locate literal text in visible workspace files via `search_works
 - Ask either OpenCode subagent to find a symbol or exact text in the project.
 - Ask either Antigravity profile to use `search_workspace`.
 
-## Driving it with verify.py
+## Driving it with verify.mts
 
 Preconditions: Doctor passed and ripgrep is on `PATH`. The fixture seeds one visible match and adds hidden, ignored, and symlinked decoys.
 

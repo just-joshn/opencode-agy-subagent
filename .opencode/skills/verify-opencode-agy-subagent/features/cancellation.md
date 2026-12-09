@@ -13,7 +13,7 @@ Interrupting the child session stops the delegated Antigravity command while lea
 - Start a long General delegation, then interrupt it from the Subagents tab.
 - An API client can use `POST /api/session/{sessionID}/interrupt` on the child session.
 
-## Driving it with verify.py
+## Driving it with verify.mts
 
 Preconditions: Doctor passed and General can run a benign terminal command in the fixture.
 

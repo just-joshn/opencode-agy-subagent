@@ -9,12 +9,12 @@ The user sends an OpenCode prompt that calls `subagent`. OpenCode starts a Gener
 
 ## Launch
 
-Use macOS or Linux with Python 3.10+, Git, Node.js, ripgrep, OpenCode `2.4.6`, and Antigravity CLI `1.5.26` on `PATH`. Sign in to Antigravity beforehand. The default OpenCode parent model is `opencode/big-pickle`, which answered without an OpenCode credential in the tested clean state. Use `--model provider/model[#variant]` if it is unavailable. The alternative must be usable with an empty OpenCode data directory and support direct tool calls.
+Use macOS or Linux with Git, Node.js 24.12 or later, ripgrep, OpenCode `2.4.6`, and Antigravity CLI `1.5.26` on `PATH`. Sign in to Antigravity beforehand. The default OpenCode parent model is `opencode/big-pickle`, which answered without an OpenCode credential in the tested clean state. Use `--model provider/model[#variant]` if it is unavailable. The alternative must be usable with an empty OpenCode data directory and support direct tool calls.
 
 From the repository root:
 
 ```sh
-verify=.opencode/skills/verify-opencode-agy-subagent/scripts/verify.py
+verify=.opencode/skills/verify-opencode-agy-subagent/scripts/verify.mts
 "$verify" setup
 ```
 
@@ -60,7 +60,7 @@ The foreground helper stops only the server and subprocesses it launched, then r
 
 ## Helpers
 
-- `scripts/verify.py <feature> [--model provider/model#variant] [--evidence /absolute/new-directory]` runs launch, Doctor, the requested journey, evidence capture, and cleanup.
-- `scripts/boundary.mjs` runs through `"$verify" safeguards`. The helper supplies the disposable fixture and a fake `agy` for malformed replies. Never run it in a normal project.
+- `scripts/verify.mts <feature> [--model provider/model#variant] [--evidence /absolute/new-directory]` runs launch, Doctor, the requested journey, evidence capture, and cleanup.
+- `scripts/boundary.mts` runs through `"$verify" safeguards`. The helper supplies the disposable fixture and a fake `agy` for malformed replies. For a standalone probe, pass a fresh empty temporary directory to `node .opencode/skills/verify-opencode-agy-subagent/scripts/boundary.mts`.
 
 Use `@maintain-verification-skill` when the bridge's CLI contract, profiles, or feature entry points change.

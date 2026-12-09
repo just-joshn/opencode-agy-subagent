@@ -2,25 +2,94 @@ import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
-import { createServer } from "node:http"
+import { createServer, type Server } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { setTimeout as delay } from "node:timers/promises"
+import type { ChildProcess } from "node:child_process"
 
 const run = promisify(execFile)
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const opencode = path.join(repo, "node_modules/.bin/opencode")
-const boundary = ".opencode/skills/verify-opencode-agy-subagent/scripts/boundary.mjs"
-const verifier = ".opencode/skills/verify-opencode-agy-subagent/scripts/verify.py"
+const boundary = ".opencode/skills/verify-opencode-agy-subagent/scripts/boundary.mts"
+const verifier = ".opencode/skills/verify-opencode-agy-subagent/scripts/verify.mts"
 
-const text = (content) =>
+interface ChatMessage {
+  readonly role: string
+  readonly content: unknown
+}
+
+interface ChatRequest {
+  readonly model: string
+  readonly stream?: boolean
+  readonly tools?: readonly { readonly function: { readonly name: string; readonly description: string } }[]
+  readonly messages: readonly ChatMessage[]
+}
+
+interface ScriptedReply {
+  readonly text?: string
+  readonly call?: { readonly name: string; readonly input: Record<string, unknown> }
+}
+
+interface ModelRef {
+  readonly providerID: string
+  readonly id: string
+  readonly variant?: string
+}
+
+interface SessionInfo {
+  readonly id: string
+  readonly agent: string
+  readonly parentID?: string
+  readonly title?: string
+  readonly model: ModelRef
+}
+
+interface ToolState {
+  readonly status: string
+  readonly content?: unknown
+  readonly error?: string
+}
+
+interface MessagePart {
+  readonly type: string
+  readonly text?: string
+  readonly name?: string
+  readonly state?: ToolState
+}
+
+interface ToolPart extends MessagePart {
+  readonly type: "tool"
+  readonly name: string
+  readonly state: ToolState
+}
+
+interface SessionMessage {
+  readonly type: string
+  readonly content?: readonly MessagePart[]
+  readonly error?: { readonly message: string }
+}
+
+interface AgyCall {
+  readonly args: string[]
+  readonly cwd: string
+  readonly stdin: string
+}
+
+interface AgentInfo {
+  readonly id: string
+  readonly model?: ModelRef
+}
+
+const text = (content: unknown): string =>
   typeof content === "string" ? content
-    : Array.isArray(content) ? content.map((part) => part?.text ?? "").join("\n") : ""
+    : Array.isArray(content) ? content.map((part: { text?: string } | null) => part?.text ?? "").join("\n") : ""
 
-async function until(fn, label) {
+async function until<T>(fn: () => Promise<T>, label: string): Promise<T> {
   for (let n = 0; n < 300; n++) {
     const value = await fn().catch(() => undefined)
     if (value) return value
@@ -29,18 +98,18 @@ async function until(fn, label) {
   throw new Error(`Not reached: ${label}\n--- server log ---\n${serverLog.slice(-4000)}`)
 }
 
-async function startScriptedModel(script) {
-  const requests = []
+async function startScriptedModel(script: (chat: ChatRequest) => ScriptedReply | undefined) {
+  const requests: ChatRequest[] = []
   let counter = 0
-  const server = createServer((req, res) => {
-    const chunks = []
-    req.on("data", (chunk) => chunks.push(chunk))
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on("data", (chunk: Buffer) => chunks.push(chunk))
     req.on("end", () => {
-      if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) {
+      if (req.method !== "POST" || !req.url?.endsWith("/chat/completions")) {
         res.writeHead(200, { "content-type": "application/json" })
         return res.end(JSON.stringify({ object: "list", data: [{ id: "test", object: "model" }] }))
       }
-      const chat = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      const chat: ChatRequest = JSON.parse(Buffer.concat(chunks).toString("utf8"))
       requests.push(chat)
       const reply = (chat.tools?.length && script(chat)) || { text: "Scripted reply." }
       const id = `chatcmpl-${++counter}`
@@ -66,7 +135,7 @@ async function startScriptedModel(script) {
         }))
       }
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
-      const chunk = (choices, extra = {}) =>
+      const chunk = (choices: unknown[], extra = {}) =>
         res.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices, ...extra })}\n\n`)
       chunk([{
         index: 0,
@@ -78,19 +147,19 @@ async function startScriptedModel(script) {
       res.end("data: [DONE]\n\n")
     })
   })
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   return {
     requests,
-    baseURL: `http://127.0.0.1:${server.address().port}/v1`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }
 }
 
 
 // The parent model delegates whatever the latest user turn names, then acknowledges every later turn.
-function delegateFromPrompt(chat) {
+function delegateFromPrompt(chat: ChatRequest): ScriptedReply | undefined {
   const last = chat.messages.at(-1)
-  if (last.role !== "user") return { text: "PARENT_DONE" }
+  if (last?.role !== "user") return { text: "PARENT_DONE" }
   const route = text(last.content).match(/ROUTE_PROBE (\S+)(?: (?!model=)(\S+))?(?: model=(\S+))?/)
   if (!route) return undefined
   const [, agent, sessionID, model] = route
@@ -152,17 +221,17 @@ step(2, { state: "ACTIVE", step_type: "agent_response", text_delta: agent })
 emit({ event: "result", result: { conversation_id, status: "SUCCESS", response: "AGY_REPLY " + agent, usage: { input_tokens: 5, output_tokens: 3 } } })
 `
 
-let root
-let project
-let files
-let model
-let server
-let serverExit
+let root: string
+let project: string
+let files: string[]
+let model: Awaited<ReturnType<typeof startScriptedModel>>
+let server: ChildProcess
+let serverExit: Promise<unknown>
 let serverLog = ""
-let env
-let api
-let cli
-let agyCalls
+let env: NodeJS.ProcessEnv & { HOME: string; PATH: string }
+let api: <T>(route: string, options?: RequestInit) => Promise<T>
+let cli: (...args: string[]) => Promise<{ stdout: string; stderr: string }>
+let agyCalls: string
 
 before(async () => {
   root = await realpath(await mkdtemp(path.join(tmpdir(), "agy-install-")))
@@ -239,7 +308,7 @@ before(async () => {
     OPENCODE_PASSWORD: password,
     FAKE_AGY_CALLS: agyCalls,
   }
-  const git = (...args) => run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd: project, env })
+  const git = (...args: string[]) => run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd: project, env })
   await git("init", "-q")
   await git("add", "-A")
   await git("commit", "-qm", "fixture")
@@ -247,19 +316,19 @@ before(async () => {
   server = spawn(opencode, ["serve", "--hostname", "127.0.0.1", "--port", "0"], { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] })
   serverExit = new Promise((resolve) => server.once("close", resolve))
   server.on("error", (error) => (serverLog += `\n${error.message}`))
-  server.stdout.on("data", (d) => (serverLog += d))
-  server.stderr.on("data", (d) => (serverLog += d))
+  server.stdout!.on("data", (d: Buffer) => (serverLog += d))
+  server.stderr!.on("data", (d: Buffer) => (serverLog += d))
   const url = await until(async () => serverLog.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1], "server URL")
-  cli = (...args) => run(opencode, [...args, "--server", url], { cwd: project, env, timeout: 60_000 })
+  cli = (...args) => run(opencode, [...args, "--server", url!], { cwd: project, env, timeout: 60_000 })
   const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  api = async (route, options) => {
+  api = async <T,>(route: string, options?: RequestInit): Promise<T> => {
     const response = await fetch(`${url}${route}`, {
       ...options,
       headers: { authorization, "content-type": "application/json" },
     })
-    const value = await response.json()
+    const value = (await response.json()) as { data?: T } | T
     if (!response.ok) throw new Error(`${route} ${response.status} ${JSON.stringify(value)}`)
-    return value?.data ?? value
+    return ((value as { data?: T } | null)?.data ?? value) as T
   }
 })
 
@@ -270,30 +339,40 @@ after(async () => {
   if (root) await rm(root, { recursive: true, force: true })
 })
 
-const calls = async () => (await readFile(agyCalls, "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
-  .map((line) => JSON.parse(line)).filter(({ args }) => args[0] !== "usage")
-const arg = (args, flag) => args[args.indexOf(flag) + 1]
-const delivered = ({ stdin }) => JSON.parse(stdin).message.content
-const idle = async (sessionID) => !JSON.stringify(await api("/api/session/active")).includes(sessionID)
-const toolParts = (messages) => messages.flatMap((message) => (message.content ?? []).filter((part) => part.type === "tool"))
-const texts = (messages) => messages.filter(({ type }) => type === "assistant")
-  .flatMap((message) => message.content.filter((part) => part.type === "text").map((part) => part.text))
+const calls = async (): Promise<AgyCall[]> => (await readFile(agyCalls, "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
+  .map((line): AgyCall => JSON.parse(line)).filter(({ args }) => args[0] !== "usage")
+const lastCall = async (): Promise<AgyCall> => {
+  const call = (await calls()).at(-1)
+  assert.ok(call, "agy never ran")
+  return call
+}
+const arg = (args: readonly string[], flag: string) => args[args.indexOf(flag) + 1] ?? ""
+const delivered = ({ stdin }: AgyCall): string => JSON.parse(stdin).message.content
+const idle = async (sessionID: string) => !JSON.stringify(await api("/api/session/active")).includes(sessionID)
+const context = (sessionID: string) => api<SessionMessage[]>(`/api/session/${sessionID}/context`)
+const toolParts = (messages: readonly SessionMessage[]) =>
+  messages.flatMap((message) => (message.content ?? []).filter((part): part is ToolPart => part.type === "tool"))
+const texts = (messages: readonly SessionMessage[]) => messages.filter(({ type }) => type === "assistant")
+  .flatMap((message) => (message.content ?? []).flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])))
 
 // Prompts the parent through the server, as the TUI does, and waits for the delegated child session to finish.
-async function delegate(prompt, parent) {
-  parent ??= (await api("/api/session", { method: "POST", body: JSON.stringify({ title: "Route parent" }) })).id
-  const before = toolParts(await api(`/api/session/${parent}/context`)).length
+async function delegate(prompt: string, parent?: string) {
+  parent ??= (await api<SessionInfo>("/api/session", { method: "POST", body: JSON.stringify({ title: "Route parent" }) })).id
+  const before = toolParts(await context(parent)).length
   await api(`/api/session/${parent}/prompt`, { method: "POST", body: JSON.stringify({ text: prompt }) })
   const tool = await until(async () => {
-    const parts = toolParts(await api(`/api/session/${parent}/context`)).slice(before)
+    const parts = toolParts(await context(parent)).slice(before)
     return parts.find(({ name, state }) => name === "subagent" && ["completed", "error"].includes(state.status))
   }, "subagent call")
+  assert.ok(tool)
   const output = text(tool.state.content)
   const childID = output.match(/sessionID: (ses_\w+)/)?.[1]
-  if (childID) await until(() => idle(childID), "child idle")
+  assert.ok(childID, `The subagent call started no child: ${output}`)
+  await until(() => idle(childID), "child idle")
   await until(() => idle(parent), "parent idle")
-  const child = childID && (await api(`/api/session?parentID=${parent}`)).find(({ id }) => id === childID)
-  const messages = childID ? await api(`/api/session/${childID}/context`) : []
+  const child = (await api<SessionInfo[]>(`/api/session?parentID=${parent}`)).find(({ id }) => id === childID)
+  assert.ok(child, `Child ${childID} is not listed under ${parent}`)
+  const messages = await context(childID)
   return { parent, tool, output, child, messages, errors: messages.flatMap(({ error }) => (error ? [error.message] : [])) }
 }
 
@@ -324,13 +403,17 @@ test("pinned OpenCode 2.4.6 runs General and Explore on the Antigravity provider
   const { stdout: version } = await run(opencode, ["--version"])
   assert.equal(version.trim(), "opencode v2.4.6")
   await until(async () =>
-    (await api("/api/plugin")).find(({ id }) => id === "antigravity-subagents")?.state.status === "active", "plugin active")
-  const agents = Object.fromEntries(JSON.parse((await cli("debug", "agents")).stdout).map((agent) => [agent.id, agent]))
-  assert.deepEqual(agents.general.model, { providerID: "antigravity", id: "gemini-4-neon", variant: "medium" })
-  assert.deepEqual(agents.explore.model, { providerID: "antigravity", id: "gemini-4-hydrogen", variant: "high" })
+    (await api<{ id: string; state: { status: string } }[]>("/api/plugin"))
+      .find(({ id }) => id === "antigravity-subagents")?.state.status === "active", "plugin active")
+  const listed: AgentInfo[] = JSON.parse((await cli("debug", "agents")).stdout)
+  const agents = Object.fromEntries(listed.map((agent) => [agent.id, agent]))
+  assert.deepEqual(agents.general?.model, { providerID: "antigravity", id: "gemini-4-neon", variant: "medium" })
+  assert.deepEqual(agents.explore?.model, { providerID: "antigravity", id: "gemini-4-hydrogen", variant: "high" })
   assert.deepEqual(Object.keys(agents).filter((id) => id.includes("fallback")), [])
-  const models = (await api("/api/model")).filter(({ providerID }) => providerID === "antigravity")
+  const models = (await api<{ providerID: string; id: string; name: string; variants: { id: string }[] }[]>("/api/model"))
+    .filter(({ providerID }) => providerID === "antigravity")
   const neon = models.find(({ id }) => id === "gemini-4-neon")
+  assert.ok(neon)
   assert.equal(neon.name, "Gemini 4 Neon")
   assert.deepEqual(neon.variants.map(({ id }) => id), ["low", "medium", "high", "xhigh"])
   assert.match((await cli("plugin", "list")).stdout, /antigravity-subagents/)
@@ -344,12 +427,14 @@ test("delegations run as native child sessions that resume their Antigravity con
   assert.deepEqual(explore.child.model, { providerID: "antigravity", id: "gemini-4-hydrogen", variant: "high" })
   assert.deepEqual(texts(explore.messages), ["AGY_REPLY opencode-explore"])
   const [row] = toolParts(explore.messages)
+  assert.ok(row)
   assert.equal(row.name, "read_file")
   assert.equal(row.state.status, "completed")
-  assert.ok(model.requests.some((chat) => text(chat.messages.at(-1).content).includes(
+  assert.ok(model.requests.some((chat) => text(chat.messages.at(-1)?.content).includes(
     `<background-result kind="subagent" sessionID="${explore.child.id}" state="completed"`)))
 
   const [first] = await calls()
+  assert.ok(first)
   assert.equal(first.cwd, project)
   assert.equal(arg(first.args, "--agent"), "opencode-explore")
   assert.equal(arg(first.args, "--model"), "gemini-4-hydrogen")
@@ -375,16 +460,16 @@ test("delegations run as native child sessions that resume their Antigravity con
   const next = await delegate(`ROUTE_PROBE explore ${explore.child.id}`, explore.parent)
   assert.equal(next.child.id, explore.child.id)
   assert.deepEqual(next.errors, [])
-  const resumed = (await calls()).at(-1)
+  const resumed = (await lastCall())
   assert.equal(arg(resumed.args, "--conversation"), "opencode-explore-conversation")
   assert.equal(delivered(resumed), "Delegated task:\nFind ROUTE_TARGET for explore")
 
   const general = await delegate("ROUTE_PROBE general")
   assert.equal(general.child.agent, "general")
-  const generalArgs = (await calls()).at(-1).args
+  const generalArgs = (await lastCall()).args
   assert.equal(arg(generalArgs, "--model"), "gemini-4-neon")
   assert.equal(arg(generalArgs, "--effort"), "medium")
-  assert.equal(generalArgs.filter((value) => value === "--model").length, 1)
+  assert.equal(generalArgs.filter((value: string) => value === "--model").length, 1)
 })
 
 test("a child continued with another agent keeps its history under the new agent's profile", async () => {
@@ -393,12 +478,12 @@ test("a child continued with another agent keeps its history under the new agent
   assert.equal(switched.child.id, general.child.id)
   assert.equal(switched.child.agent, "explore")
   assert.deepEqual(switched.errors, [])
-  const fresh = (await calls()).at(-1)
+  const fresh = (await lastCall())
   assert.equal(arg(fresh.args, "--agent"), "opencode-explore")
   assert.ok(!fresh.args.includes("--conversation"), "Explore resumed General's Antigravity conversation")
   assert.match(delivered(fresh), /Find ROUTE_TARGET for general[\s\S]*AGY_REPLY opencode-general[\s\S]*Find ROUTE_TARGET for explore$/)
   await delegate(`ROUTE_PROBE explore ${general.child.id}`, general.parent)
-  assert.equal(arg((await calls()).at(-1).args, "--conversation"), "opencode-explore-conversation")
+  assert.equal(arg((await lastCall()).args, "--conversation"), "opencode-explore-conversation")
 })
 
 test("other subagents keep OpenCode's native child sessions", async () => {
@@ -406,7 +491,8 @@ test("other subagents keep OpenCode's native child sessions", async () => {
   const helper = await delegate("ROUTE_PROBE fixture-helper")
   assert.equal(helper.child.agent, "fixture-helper")
   assert.equal((await calls()).length, before)
-  const offered = model.requests.at(-1).tools.find((entry) => entry.function.name === "subagent").function
+  const offered = model.requests.at(-1)?.tools?.find((entry) => entry.function.name === "subagent")?.function
+  assert.ok(offered)
   assert.match(offered.description, /- fixture-helper: Fixture subagent from another plugin/)
   assert.match(offered.description, /- general: General-purpose agent for researching complex questions/)
   assert.doesNotMatch(offered.description, /- (general|explore): [^\n]*Antigravity/)
@@ -414,11 +500,12 @@ test("other subagents keep OpenCode's native child sessions", async () => {
 
 test("a main session on General is refused before Antigravity runs, title included", async () => {
   const before = (await calls()).length
-  const refused = await cli("run", "--archived", "--format", "json", "--agent", "general", "say hi").catch((error) => error)
+  const refused: { stdout: string; stderr: string } = await cli("run", "--archived", "--format", "json", "--agent", "general", "say hi")
+    .catch((error: { stdout: string; stderr: string }) => error)
   assert.match(`${refused.stdout}${refused.stderr}`, /Antigravity models run only for the General and Explore subagents/)
   assert.equal((await calls()).length, before)
-  const session = JSON.parse(refused.stdout.split("\n")[0]).sessionID
-  await until(async () => (await api(`/api/session/${session}`)).title === "say hi", "title from the message")
+  const session = JSON.parse(refused.stdout.split("\n")[0] ?? "").sessionID
+  await until(async () => (await api<SessionInfo>(`/api/session/${session}`)).title === "say hi", "title from the message")
 })
 
 test("an agent other than General or Explore cannot run on an Antigravity model", async () => {
@@ -433,7 +520,7 @@ test("General and Explore run their configured model and say a passed model was 
   assert.match(general.output,
     /^general runs on antigravity\/gemini-4-neon#medium, as configured\. The requested model scripted\/alt applies only when Antigravity is out of quota\./)
   assert.deepEqual(general.child.model, { providerID: "antigravity", id: "gemini-4-neon", variant: "medium" })
-  assert.equal(arg((await calls()).at(-1).args, "--model"), "gemini-4-neon")
+  assert.equal(arg((await lastCall()).args, "--model"), "gemini-4-neon")
 })
 
 test("packaged boundary checks reject bad replies and pass prompts as text", async () => {
@@ -468,7 +555,7 @@ test("a nonzero agy exit fails the child and stops its detached worker", async (
 test("interrupting the child stops a detached worker whose agy parent already exited", async () => {
   await writeFile(path.join(project, "lifecycle-mode"), "interrupt")
   try {
-    const parent = (await api("/api/session", { method: "POST", body: JSON.stringify({ title: "Interrupt fixture" }) })).id
+    const parent = (await api<SessionInfo>("/api/session", { method: "POST", body: JSON.stringify({ title: "Interrupt fixture" }) })).id
     await api(`/api/session/${parent}/prompt`, { method: "POST", body: JSON.stringify({ text: "ROUTE_PROBE general" }) })
     const agyPid = Number(await until(() => readFile(path.join(project, "agy-pid-interrupt"), "utf8"), "agy PID"))
     await until(async () => {
@@ -476,14 +563,15 @@ test("interrupting the child stops a detached worker whose agy parent already ex
         process.kill(agyPid, 0)
         return false
       } catch (error) {
-        if (error.code !== "ESRCH") throw error
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
         return true
       }
     }, "agy exit")
-    const [child] = await api(`/api/session?parentID=${parent}`)
-    assert.equal((await api(`/api/session/${child.id}/interrupt`, { method: "POST" })).interrupted, true)
+    const [child] = await api<SessionInfo[]>(`/api/session?parentID=${parent}`)
+    assert.ok(child)
+    assert.equal((await api<{ interrupted: boolean }>(`/api/session/${child.id}/interrupt`, { method: "POST" })).interrupted, true)
     await until(() => idle(child.id), "child idle")
-    assert.doesNotMatch(texts(await api(`/api/session/${child.id}/context`)).join("\n"), /AGY_REPLY/)
+    assert.doesNotMatch(texts(await context(child.id)).join("\n"), /AGY_REPLY/)
     await delay(2600)
     await assert.rejects(readFile(path.join(project, "late-interrupt")), { code: "ENOENT" })
   } finally {
@@ -494,7 +582,7 @@ test("interrupting the child stops a detached worker whose agy parent already ex
 test("a child that fell back stays in OpenCode, and honors a requested model, after quota returns", async () => {
   const resets = Date.now() + 5000
   await writeFile(path.join(project, "quota-exhausted"), new Date(resets).toISOString())
-  let child
+  let child: Awaited<ReturnType<typeof delegate>> | undefined
   try {
     // A failed Antigravity turn clears the cached healthy quota reading.
     assert.match((await delegate("ROUTE_PROBE general")).errors.join("\n"), /exhausted your quota/)
@@ -504,6 +592,7 @@ test("a child that fell back stays in OpenCode, and honors a requested model, af
     await rm(path.join(project, "quota-exhausted"))
   }
   await delay(resets - Date.now() + 100)
+  assert.ok(child)
   const before = (await calls()).length
   const continued = await delegate(`ROUTE_PROBE general ${child.child.id} model=scripted/alt`, child.parent)
   assert.doesNotMatch(continued.output, /Antigravity/)
@@ -550,27 +639,25 @@ test("out of Antigravity quota, General and Explore run in OpenCode on the calle
   }
 })
 
-test("removing the plugin restores OpenCode's own General and Explore, including from JSONC", async () => {
+test("removing the plugin restores OpenCode's own General and Explore", async () => {
   const scratch = path.join(root, "rollback-fixture")
   const evidence = path.join(root, "rollback-evidence")
   await mkdir(scratch)
-  await run("python3", ["-B", "-c", `
-from pathlib import Path
-import runpy
-import sys
-
-script, scratch, evidence = sys.argv[1:]
-Verification = runpy.run_path(script)["Verification"]
-run = Verification(Path(scratch), Path(evidence), "scripted/test")
-run.delegate = lambda *args, **kwargs: (None, None, "Antigravity explore: unknown agent")
-run.fallback()
+  await run(process.execPath, ["--input-type=module", "-e", `
+import { pathToFileURL } from "node:url"
+const [script, scratch, evidence] = process.argv.slice(1)
+const { Verification } = await import(pathToFileURL(script).href)
+const run = new Verification(scratch, evidence, "scripted/test")
+run.delegate = async () => [undefined, undefined, "Antigravity explore: unknown agent"]
+await run.fallback()
   `, path.join(project, verifier), scratch, evidence], {
     cwd: project,
     env: { ...env, PATH: `${path.dirname(opencode)}${path.delimiter}${env.PATH}` },
     timeout: 60_000,
   })
   const recorded = JSON.parse(await readFile(path.join(evidence, "rollback-agents.json"), "utf8"))
-  const agents = Object.fromEntries(JSON.parse(recorded.stdout).map((agent) => [agent.id, agent]))
+  const listed: AgentInfo[] = JSON.parse(recorded.stdout)
+  const agents = Object.fromEntries(listed.map((agent) => [agent.id, agent]))
   assert.ok(agents.general && agents.explore)
   assert.notEqual(agents.general.model?.providerID, "antigravity")
 })
@@ -584,12 +671,12 @@ test("the packaged search MCP finds visible workspace text with rg", async () =>
     env: { PATH: process.env.PATH, HOME: env.HOME },
     stdio: ["pipe", "pipe", "inherit"],
   })
-  const replies = []
+  const replies: { id: number; result: { tools: { name: string }[]; content: { text: string }[]; isError?: boolean } }[] = []
   let buffered = ""
-  child.stdout.on("data", (chunk) => {
+  child.stdout.on("data", (chunk: Buffer) => {
     buffered += chunk
     const lines = buffered.split("\n")
-    buffered = lines.pop()
+    buffered = lines.pop() ?? ""
     replies.push(...lines.map((line) => JSON.parse(line)))
   })
   const calls = ["SEARCH_MARKER_7Q", "LARGE_FILE_MARKER", unicode, `${unicode}a`].map((query, index) => ({
@@ -609,11 +696,11 @@ test("the packaged search MCP finds visible workspace text with rg", async () =>
     child.kill()
   }
   const byId = Object.fromEntries(replies.map((reply) => [reply.id, reply]))
-  assert.deepEqual(byId[2].result.tools.map(({ name }) => name), ["search_workspace"])
-  const matches = (id) => JSON.parse(byId[id].result.content[0].text)
+  assert.deepEqual(byId[2]?.result.tools.map(({ name }) => name), ["search_workspace"])
+  const matches = (id: number) => JSON.parse(byId[id]?.result.content[0]?.text ?? "")
   assert.deepEqual(matches(3), { matches: ["./notes/target.txt:2:SEARCH_MARKER_7Q visible"], truncated: false })
   assert.deepEqual(matches(4), { matches: ["./large.txt:2:LARGE_FILE_MARKER"], truncated: false })
   assert.deepEqual(matches(5), { matches: [`./unicode.txt:1:${unicode}`], truncated: false })
-  assert.equal(byId[6].result.isError, true)
+  assert.equal(byId[6]?.result.isError, true)
   assert.equal(await readFile(path.join(project, "notes/target.txt"), "utf8"), "alpha\nSEARCH_MARKER_7Q visible\n")
 })

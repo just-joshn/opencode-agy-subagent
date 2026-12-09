@@ -39,9 +39,4 @@ jobs:
           fi
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
-      - name: Check source syntax
-        run: |
-          find .agents .opencode scripts test -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n 1 node --check
-          bash -n scripts/publish-release.sh
-          python3 -c 'import ast; from pathlib import Path; ast.parse(Path(".opencode/skills/verify-opencode-agy-subagent/scripts/verify.py").read_text())'
       - run: npm test

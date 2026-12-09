@@ -22,6 +22,6 @@ jobs:
           persist-credentials: false
       - uses: github/codeql-action/init@e274593ecfcbcdc39c8f034978d84614cebcb71d # v4.39.5
         with:
-          languages: javascript-typescript, python, actions
+          languages: javascript-typescript, actions
           build-mode: none
       - uses: github/codeql-action/analyze@e274593ecfcbcdc39c8f034978d84614cebcb71d # v4.39.5

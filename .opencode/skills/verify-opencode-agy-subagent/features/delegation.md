@@ -17,7 +17,7 @@ OpenCode runs General or Explore as a background child session. General can writ
 - In OpenCode or `opencode run`, ask explicitly for the General or Explore `subagent`.
 - To inspect a profile without OpenCode, run `agy --agent opencode-explore -p 'Read sentinel.txt'` or select `opencode-general`.
 
-## Driving it with verify.py
+## Driving it with verify.mts
 
 Preconditions: Doctor passed, `sentinel.txt` contains `VERIFY_READ_ONLY_C31`, and `edit.txt` contains `before`.
 
