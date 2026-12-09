@@ -774,6 +774,39 @@ test("a child that fell back stays in OpenCode, and honors a requested model, af
   assert.equal((await calls()).length, before);
 });
 
+test("a child continued in OpenCode while out of quota reads Antigravity's tool steps as text", async () => {
+  const healthy = await delegate("ROUTE_PROBE general");
+  assert.deepEqual(healthy.errors, []);
+  const resets = Date.now() + 5000;
+  await writeFile(path.join(project, "quota-exhausted"), new Date(resets).toISOString());
+  try {
+    assert.match((await delegate("ROUTE_PROBE general")).errors.join("\n"), /exhausted your quota/);
+    const first = model.requests.length;
+    const continued = await delegate(`ROUTE_PROBE general ${healthy.child.id}`, healthy.parent);
+    assert.match(continued.output, /^Antigravity general was not used/);
+    assert.deepEqual(continued.errors, []);
+    const assistantText = ({ messages }: ChatRequest) =>
+      messages
+        .filter(({ role }) => role === "assistant")
+        .map(({ content }) => text(content))
+        .join("\n");
+    const request = model.requests
+      .slice(first)
+      .find((chat) => /AGY_REPLY/.test(assistantText(chat)));
+    assert.ok(request, "The fallback model never received the Antigravity transcript");
+    const assistant = assistantText(request);
+    assert.match(assistant, /Antigravity ran read_file/);
+    assert.match(assistant, /read_file result:/);
+    assert.ok(
+      request.messages.every(({ role }) => role !== "tool"),
+      "Antigravity's tool steps reached the fallback model as tool messages",
+    );
+  } finally {
+    await rm(path.join(project, "quota-exhausted"));
+  }
+  await delay(resets - Date.now() + 100);
+});
+
 // Runs after the other Antigravity journeys: the plugin remembers an exhausted quota until it resets.
 test("out of Antigravity quota, General and Explore run in OpenCode on the caller's or parent's model", async () => {
   const healthy = await delegate("ROUTE_PROBE general");
