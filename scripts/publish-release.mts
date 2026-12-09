@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { type ExecFileSyncOptions, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -26,12 +26,11 @@ function required(name: string): string {
   return value;
 }
 
-const run = (command: string, args: string[], options: ExecFileSyncOptions = {}) =>
+const run = (command: string, args: string[]) =>
   execFileSync(command, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
-    ...options,
-  }).toString();
+  });
 
 const publish = (command: string, args: string[]) => {
   execFileSync(command, args, { stdio: "inherit" });
