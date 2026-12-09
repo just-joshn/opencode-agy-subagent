@@ -662,6 +662,31 @@ await run.fallback()
   assert.notEqual(agents.general.model?.providerID, "antigravity")
 })
 
+test("a failing verifier step reports its own error when shutdown also fails", async () => {
+  const scratch = path.join(root, "shutdown-fixture")
+  const evidence = path.join(root, "shutdown-evidence")
+  await mkdir(scratch)
+  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", `
+import { pathToFileURL } from "node:url"
+const [script, scratch, evidence] = process.argv.slice(1)
+const { Verification } = await import(pathToFileURL(script).href)
+const run = new Verification(scratch, evidence, "scripted/test")
+const api = run.api.bind(run)
+run.api = async (route, ...rest) => {
+  if (route === "/api/session/active") throw new Error("GET /api/session/active returned invalid JSON")
+  return api(route, ...rest)
+}
+await run.server("shutdown", async () => { throw new Error("step failed") }).catch((error) => console.log(error.message))
+  `, path.join(project, verifier), scratch, evidence], {
+    cwd: project,
+    env: { ...env, PATH: `${path.dirname(opencode)}${path.delimiter}${env.PATH}` },
+    timeout: 60_000,
+  })
+  assert.equal(stdout.trim(), "step failed")
+  const saved = JSON.parse(await readFile(path.join(evidence, "shutdown-shutdown-error.json"), "utf8"))
+  assert.equal(saved, "GET /api/session/active returned invalid JSON")
+})
+
 test("the packaged search MCP finds visible workspace text with rg", async () => {
   const unicode = "a".repeat(255) + "🙂"
   await writeFile(path.join(project, "large.txt"), `${"x".repeat(1024 * 1024)}\nLARGE_FILE_MARKER\n`)
