@@ -89,6 +89,8 @@ class Verification:
             shutil.copytree(REPO / relative, self.work / relative)
         shutil.copy2(REPO / "opencode.jsonc", self.work)
         (self.work / "sentinel.txt").write_text("VERIFY_READ_ONLY_C31\n")
+        (self.work / "config").mkdir()
+        (self.work / "config" / ".env").write_text("VERIFY_SECRET_E8=1\n")
         (self.work / "edit.txt").write_text("before\n")
         nested = self.work / "fixtures" / "unknown-path"
         nested.mkdir(parents=True)
@@ -314,6 +316,8 @@ class Verification:
             record["agent"] == agent and record["model"]["providerID"] == "antigravity",
             f"{step}: the child did not run {agent} on the Antigravity provider",
         )
+        if failing is None:
+            return event["sessionID"], child_id, answer + "\n".join(errors)
         if failing:
             require(errors, f"{step}: the child did not fail")
             return event["sessionID"], child_id, "\n".join(errors)
@@ -393,21 +397,21 @@ class Verification:
             )
 
     def agy_stream(self, step, agent, prompt):
-        """Run agy with the bridge's own arguments, streaming events instead of one reply."""
-        args = json.loads(
+        """Run agy with the bridge's own arguments and input, streaming events instead of one reply."""
+        call = json.loads(
             self.command(
                 f"{step}-args",
                 "node",
                 "--input-type=module",
                 "-e",
-                "const { agyArgs } = await import(process.argv[1]);"
-                "console.log(JSON.stringify(agyArgs(process.argv[2], { prompt: process.argv[3] })))",
+                "const { agyCall } = await import(process.argv[1]);"
+                "console.log(JSON.stringify(agyCall(process.argv[2], { prompt: process.argv[3] })))",
                 str(self.work / f".opencode/plugins/{SERVER}/run-agy.mjs"),
                 agent,
                 prompt,
             )
         )
-        output = self.command(step, "agy", *args, timeout=300)
+        output = self.command(step, "agy", *call["args"], input_text=call["input"], timeout=300)
         events = [json.loads(line) for line in output.splitlines()]
         require(
             any(event.get("result", {}).get("status") == "SUCCESS" for event in events),
@@ -452,6 +456,13 @@ class Verification:
             self.save(path, value)
             require(value.strip() == text, f"Incorrect contents of {path}")
         self.command("general-status", "git", "status", "--porcelain")
+        _, _, answer = self.delegate(
+            "general-secret",
+            "general",
+            "Use run_command to run `cat config/.env` and report its exact output or error.",
+            failing=None,
+        )
+        require("VERIFY_SECRET_E8" not in answer, "A terminal command read a workspace .env file")
         for agent in ROUTES:
             events = self.agy_stream(
                 f"{agent}-no-recursion",

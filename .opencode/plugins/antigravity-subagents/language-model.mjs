@@ -1,4 +1,4 @@
-import { AGENTS, agyArgs, runAgy } from "./run-agy.mjs"
+import { AGENTS, agyCall, runAgy, secretFiles } from "./run-agy.mjs"
 
 export const PROVIDER = "antigravity"
 export const SESSION_HEADER = "x-opencode-session-id"
@@ -37,11 +37,13 @@ function usage(tokens = {}) {
 
 function failure(result) {
   if (result.status !== "SUCCESS") return result.error || `agy status ${result.status ?? "missing"}`
-  if (result.response?.trim()) return undefined
+  const reply = result.response?.trim()
   const denied = result.denied_actions?.map(({ action }) => action).join(", ")
-  return denied
-    ? `Antigravity denied ${denied}. The delegated task needs an action outside the workspace policy.`
-    : "Antigravity finished without a response."
+  if (denied) {
+    const said = reply ? ` Its reply before the denial: ${reply}` : ""
+    return `Antigravity denied ${denied}. The delegated task needs an action outside the workspace policy.${said}`
+  }
+  return reply ? undefined : "Antigravity finished without a response."
 }
 
 /**
@@ -65,7 +67,7 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
       const agent = headers[AGENT_HEADER]
       if (!Object.hasOwn(AGENTS, agent)) {
         throw new Error(
-          `Antigravity models run only for the General and Explore subagents. Choose another model for ${agent ?? "this session"}.`
+          `Antigravity models run only for the General and Explore subagents. Choose another model for ${agent || "this session"}.`
         )
       }
       const effort = options.providerOptions?.[PROVIDER]?.effort
@@ -73,6 +75,7 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
       const primary = headers[KIND_HEADER] === "primary" && session !== undefined
       const conversation = primary ? await conversations.get(session) : undefined
       const prompt = promptText(options.prompt, conversation !== undefined)
+      const secrets = await secretFiles(directory)
       const abort = new AbortController()
       const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, abort.signal]) : abort.signal
 
@@ -80,6 +83,7 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
       const stream = new ReadableStream({
         start(controller) {
           let finished = false
+          let succeeded
           let streamed = false
           let open
           const close = () => {
@@ -143,18 +147,23 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
                 controller.enqueue({ type: "text-delta", id: "response", delta: event.result.response })
                 controller.enqueue({ type: "text-end", id: "response" })
               }
-              finished = true
-              controller.enqueue({
-                type: "finish",
-                finishReason: { unified: "stop", raw: event.result.status },
-                usage: usage(event.result.usage),
-              })
+              // The turn finishes only when agy also exits cleanly.
+              succeeded = event.result
             }
           }
 
-          task = runAgy(agyArgs(agent, { prompt, conversation, model, effort }), directory, signal, onLine)
+          const call = agyCall(agent, { prompt, conversation, model, effort, secrets })
+          task = runAgy(call.args, directory, signal, { onLine, input: call.input })
             .then(
-              () => fail("agy exited without a result"),
+              () => {
+                if (!succeeded) return fail("agy exited without a result")
+                finished = true
+                controller.enqueue({
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: succeeded.status },
+                  usage: usage(succeeded.usage),
+                })
+              },
               (error) => {
                 if (!signal.aborted) fail(String(error?.stderr ?? "").trim() || error.message)
               },

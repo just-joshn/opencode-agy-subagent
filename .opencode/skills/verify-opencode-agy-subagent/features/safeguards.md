@@ -24,7 +24,7 @@ Preconditions: Doctor passed and there is no saved approval in the fresh fixture
 - **Deny and allow once.** Run `"$verify" safeguards`. Expect `Permission denied: subagent` in `permission-deny.json` and no child session. Check that `permission-asked.json` has resource `general` and that `permission-approved-child.json` holds the sentinel.
 - **Check malformed requests and results.** Inspect `bridge-boundaries.json`. The helper drives the real language model and controls only its `agy` boundary and conversation storage. Each failed reply must end in an error part, never a finish.
 - **Check missing profile and native removal.** Inspect `missing-profile-child.json` for the failed child. After the plugin is removed, `rollback-agents.json` lists `general` and `explore` on a non-Antigravity model.
-- **Check literal prompts.** Inspect the CLI tool events for the original delegated string and `literal-*-child.json` for an answer. Inspect boundary output for literal argument delivery.
+- **Check literal prompts.** Inspect the CLI tool events for the original delegated string and `literal-*-child.json` for an answer. Inspect boundary output for delivery on standard input, including a prompt over 1 MB.
 
 ## Gotchas
 

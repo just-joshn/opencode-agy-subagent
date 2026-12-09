@@ -92,10 +92,21 @@ export default {
       }
     })
 
+    // Only a General or Explore child session may run here. A main session sends no agent, so the model refuses it.
     await ctx.session.hook("model.request", async (event) => {
       if (event.model.providerID !== PROVIDER) return
+      const session = await ctx.session.get({ sessionID: event.sessionID })
       event.headers[KIND_HEADER] = event.kind
-      event.headers[AGENT_HEADER] = (await ctx.session.get({ sessionID: event.sessionID })).agent
+      event.headers[AGENT_HEADER] = session.parentID === undefined ? "" : session.agent
+    })
+
+    // A title would otherwise cost a full Antigravity turn with the agent's tools.
+    await ctx.session.hook("title", (event) => {
+      if (event.model.providerID !== PROVIDER) return
+      const request = event.messages.findLast(({ role }) => role === "user")?.content.find(({ type }) => type === "text")?.text ?? ""
+      // OpenCode quotes the conversation's first message inside <message> tags.
+      const message = request.match(/<message>\s*([\s\S]*?)\s*<\/message>/)?.[1] ?? request
+      event.result = message.trim().split("\n")[0].slice(0, 60) || "Antigravity subagent"
     })
 
     await ctx.session.hook("context", withoutAntigravityTools)
@@ -109,11 +120,9 @@ export default {
     // A model set for General or Explore in the OpenCode config is applied after this default.
     await ctx.agent.transform((editor) => {
       for (const [agent, { model, effort }] of Object.entries(AGENTS)) {
-        const builtin = editor.get(agent)
-        if (!builtin) continue
+        if (!editor.get(agent)) continue
         editor.update(agent, (info) => {
           info.model = { providerID: PROVIDER, id: model, variant: effort }
-          info.description = `Runs in Antigravity CLI. ${builtin.description}`
         })
       }
     })
@@ -125,7 +134,14 @@ export default {
       if (event.tool !== "subagent" || !Object.hasOwn(AGENTS, input?.agent)) return
       const configured = (await ctx.agent.get({ agentID: input.agent })).data.model
       if (configured?.providerID !== PROVIDER) return
-      const group = MODELS[configured.id].quota
+      // A child that already runs in OpenCode stays there, and OpenCode applies any requested model.
+      if (input.sessionID !== undefined) {
+        const child = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
+        if (child !== undefined && child.model?.providerID !== PROVIDER) return
+      }
+      // OpenCode itself reports a model the provider does not list.
+      const group = MODELS[configured.id]?.quota
+      if (group === undefined) return
       const bucket = await exhausted(group)
       if (bucket) {
         // A Session without its own model runs on the default, which a continued child must switch to explicitly.

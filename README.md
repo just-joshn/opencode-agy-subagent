@@ -11,7 +11,7 @@ Run OpenCode's `general` and `explore` subagents in Antigravity CLI. The plugin 
 
 General can edit workspace files. Explore has no file-editing or shell tools. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent, and `experimental.subagent_depth` applies as it does to other subagents. Removing the plugin restores OpenCode's own General and Explore.
 
-Each turn runs with session-only Antigravity settings, whatever your saved Antigravity permission preset. Reads and writes outside the workspace are denied, and Antigravity's protection for sensitive files such as `.env` stays on. A denied action fails the turn with the denied tool named. OpenCode does not retry a failed Antigravity turn, because a retry would repeat its file edits.
+Each turn runs with session-only Antigravity settings, whatever your saved Antigravity permission preset. Antigravity's file tools cannot read or write outside the workspace. General's terminal commands run in Antigravity's terminal sandbox, which blocks your home directory outside the workspace but allows reading system files and reading and writing temporary directories. Before each turn the plugin lists the workspace's `.env` and `.env.*` files, except `.env.example`, and denies reading them to file tools and terminal commands. A file created during the turn is not covered until the next turn. A turn that Antigravity reports with a denied action fails with the denied tool named, even if Antigravity also replied. OpenCode does not retry a failed Antigravity turn, because a retry would repeat its file edits.
 
 The provider is named **Antigravity (General & Explore)** in the model list, and its models are the Antigravity CLI models with their effort levels as variants. They are for these two agents only. Another agent or a main session on an Antigravity model fails its first turn and says to choose another model.
 
@@ -23,7 +23,7 @@ General defaults to `antigravity/gemini-4-neon#medium` and Explore to `antigravi
 }
 ```
 
-The configured model applies on every call. A `model` field in a `subagent` call does not change it, and the result says so. If you set General or Explore to a model outside the Antigravity provider, that agent runs in OpenCode as usual.
+The configured model applies on every call. A `model` field in a `subagent` call does not change it, and the result says so. If you set General or Explore to a model outside the Antigravity provider, that agent runs in OpenCode as usual. A main session cannot run on these models, including one started with the General agent.
 
 Before starting General or Explore, the plugin reads `agy usage` for the quota group of the agent's model. A reading with quota left is reused for a minute, and an exhausted one until its reset time. A turn that fails on quota clears the reading. If that quota is at 0%, the agent runs in OpenCode instead, on the `model` from the `subagent` call when one is given and on the parent session's model and variant otherwise. The tool result starts with a notice that names the exhausted limit, its reset time, and the model used, and asks the parent agent to tell you. A child continued while out of quota moves to OpenCode with its transcript, and Antigravity's tool steps reach the new model as text. A child that ran in OpenCode stays there.
 

@@ -1,10 +1,12 @@
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { StringDecoder } from "node:string_decoder"
+import { promisify } from "node:util"
 
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 const WINDOWS = process.platform === "win32"
 const RUN_OWNER = "OPENCODE_AGY_RUN"
+const exec = promisify(execFile)
 
 const GEMINI = "Gemini Models"
 const CLAUDE = "Claude and GPT models"
@@ -27,28 +29,55 @@ export const AGENTS = {
   explore: { model: "gemini-4-hydrogen", effort: "medium" },
 }
 
-// Session-only settings that override the user's saved Antigravity permission preset.
-const SETTINGS = JSON.stringify({
-  toolPermission: "proceed-in-sandbox",
-  allowNonWorkspaceAccess: false,
-  permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
-})
+/**
+ * The workspace's `.env` files, relative to it. Antigravity applies an exact-path deny rule to terminal commands too,
+ * but ignores patterns, so each file is listed. `.env.example` stays readable.
+ */
+export async function secretFiles(directory) {
+  try {
+    const { stdout } = await exec("rg", [
+      "--files", "--hidden", "--no-ignore", "--no-config", "--no-messages",
+      "--glob", ".env", "--glob", ".env.*", "--glob", "!.env.example", "--glob", "!node_modules", "--glob", "!.git",
+    ], { cwd: directory, timeout: 10_000, maxBuffer: MAX_BUFFER_BYTES })
+    return stdout.split("\n").filter(Boolean)
+  } catch (error) {
+    if (error.code === 1) return []
+    throw new Error(`Could not list the workspace's .env files with ripgrep: ${error.message}`)
+  }
+}
 
-export function agyArgs(agent, { prompt, conversation, model = AGENTS[agent].model, effort = AGENTS[agent].effort }) {
-  return [
-    "--agent", `opencode-${agent}`,
-    "--model", model,
-    ...(effort === undefined ? [] : ["--effort", effort]),
-    "--output-format", "stream-json",
-    "--print-timeout", "15m",
-    "--sandbox",
-    "--disable-slash-commands",
-    // The default auto mode reads outside the workspace without asking.
-    "--mode=accept-edits",
-    "--settings", SETTINGS,
-    ...(conversation === undefined ? [] : ["--conversation", conversation]),
-    `--print=Delegated task:\n${prompt}`,
-  ]
+/**
+ * The agy arguments and standard input for one turn. The prompt goes to standard input, which has no size limit.
+ * An explicit model runs at the given effort only; the defaults apply when neither is given.
+ */
+export function agyCall(agent, { prompt, conversation, model, effort, secrets = [] }) {
+  const selected = model === undefined ? AGENTS[agent] : { model, effort }
+  // Session-only settings that override the user's saved Antigravity permission preset.
+  const settings = {
+    toolPermission: "proceed-in-sandbox",
+    allowNonWorkspaceAccess: false,
+    permissions: {
+      allow: ["mcp(local-search_search/search_workspace)"],
+      deny: secrets.map((file) => `read_file(${file})`),
+    },
+  }
+  return {
+    args: [
+      "--agent", `opencode-${agent}`,
+      "--model", selected.model,
+      ...(selected.effort === undefined ? [] : ["--effort", selected.effort]),
+      "--input-format", "stream-json",
+      "--output-format", "stream-json",
+      "--print-timeout", "15m",
+      "--sandbox",
+      "--disable-slash-commands",
+      // The default auto mode reads outside the workspace without asking.
+      "--mode=accept-edits",
+      "--settings", JSON.stringify(settings),
+      ...(conversation === undefined ? [] : ["--conversation", conversation]),
+    ],
+    input: JSON.stringify({ event: "user", message: { role: "user", content: `Delegated task:\n${prompt}` } }) + "\n",
+  }
 }
 
 /** The exhausted bucket of a quota group from `agy usage --json`, or undefined when it has quota or cannot be read. */
@@ -139,8 +168,11 @@ async function stopProcess(child, owner, started) {
   stopPosixTree(child.pid, owner, started)
 }
 
-/** Runs agy to completion. `onLine` receives each complete stdout line as it arrives. */
-export function runAgy(args, directory, signal, onLine) {
+/**
+ * Runs agy to completion with `input` on standard input. With `onLine`, each complete stdout line goes there as it
+ * arrives instead of being collected, so a long turn has no total output limit.
+ */
+export function runAgy(args, directory, signal, { onLine, input } = {}) {
   signal.throwIfAborted()
 
   return new Promise((resolve, reject) => {
@@ -149,7 +181,7 @@ export function runAgy(args, directory, signal, onLine) {
     const child = spawn("agy", args, {
       cwd: directory,
       detached: !WINDOWS,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
       env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true", [RUN_OWNER]: owner },
     })
@@ -185,7 +217,6 @@ export function runAgy(args, directory, signal, onLine) {
 
     const abort = () => stop(new Error("The operation was aborted"))
     signal.addEventListener("abort", abort, { once: true })
-    collect(child.stdout, stdout, "stdout")
     if (onLine) {
       const decoder = new StringDecoder("utf8")
       let pending = ""
@@ -193,8 +224,16 @@ export function runAgy(args, directory, signal, onLine) {
         if (failure) return
         const lines = (pending + decoder.write(chunk)).split("\n")
         pending = lines.pop()
+        if (pending.length > MAX_BUFFER_BYTES) return stop(new Error(`a stdout line exceeded ${MAX_BUFFER_BYTES} bytes`))
         for (const line of lines) onLine(line)
       })
+    } else {
+      collect(child.stdout, stdout, "stdout")
+    }
+    if (input !== undefined) {
+      // agy can exit before reading all of its input. Its exit status reports that.
+      child.stdin.on("error", () => {})
+      child.stdin.end(input)
     }
     collect(child.stderr, stderr, "stderr")
     child.once("error", (error) => {
