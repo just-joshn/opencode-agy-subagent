@@ -303,7 +303,6 @@ test("the tarball ships the project layout and nothing internal", () => {
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
-    "opencode.jsonc",
     ".opencode/plugins/antigravity-subagents/index.js",
     ".opencode/plugins/antigravity-subagents/language-model.mjs",
     ".opencode/plugins/antigravity-subagents/run-agy.mjs",
@@ -315,6 +314,7 @@ test("the tarball ships the project layout and nothing internal", () => {
     ".opencode/skills/verify-opencode-agy-subagent/SKILL.md",
     boundary,
   ]) assert.ok(files.includes(file), `missing ${file}`)
+  assert.ok(!files.includes("opencode.jsonc"), "OpenCode discovers .opencode/plugins without a config entry")
   const leaked = files.filter((file) =>
     /^(test|docs|scripts|\.github|\.ruff_cache|node_modules)\//.test(file) || /(^|\/)\.DS_Store$/.test(file))
   assert.deepEqual(leaked, [])
@@ -562,9 +562,6 @@ import sys
 script, scratch, evidence = sys.argv[1:]
 Verification = runpy.run_path(script)["Verification"]
 run = Verification(Path(scratch), Path(evidence), "scripted/test")
-config = run.work / "opencode.jsonc"
-settings = config.read_text().rstrip()
-config.write_text("// project settings\\n" + settings[:-1].rstrip() + ",\\n}\\n")
 run.delegate = lambda *args, **kwargs: (None, None, "Antigravity explore: unknown agent")
 run.fallback()
   `, path.join(project, verifier), scratch, evidence], {
