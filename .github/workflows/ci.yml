@@ -39,4 +39,5 @@ jobs:
           fi
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
       - run: npm test
