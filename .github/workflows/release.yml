@@ -87,7 +87,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y ripgrep
           fi
       - run: npm ci
-      - name: Test the packaged plugin and project configuration
+      - name: Test the packaged plugin and Antigravity profiles
         env:
           AGY_TEST_TARBALL: ${{ runner.temp }}/bundle/${{ needs.prepare.outputs.tarball }}
         run: npm test

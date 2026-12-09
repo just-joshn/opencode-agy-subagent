@@ -1,6 +1,6 @@
 # opencode-agy-subagent
 
-Run OpenCode's `general` and `explore` subagents in Antigravity CLI. The plugin adds an `antigravity` model provider and runs both agents on it, so OpenCode's own `subagent` tool starts them like any other subagent. Each one is a child session: it shows in the Subagents tab while it runs, streams its answer and Antigravity's tool steps into its transcript, can be interrupted, and reports back to the parent with a background result. Continue a child by passing its `sessionID`. The child resumes its Antigravity conversation. If you continue it with the other agent, OpenCode switches the child's agent, and that agent starts its own Antigravity conversation from the child's transcript, under its own profile and restrictions.
+Run OpenCode's `general` and `explore` subagents in Antigravity CLI. The plugin adds an `antigravity` model provider and runs both agents on it, so OpenCode's own `subagent` tool starts them like any other subagent. Each one is a child session: it shows in the Subagents tab while it runs, streams its answer and Antigravity's tool steps into its transcript, can be interrupted, and the parent receives a `<subagent>` message when it goes idle. Continue a child by passing its `sessionID`. The child resumes its Antigravity conversation. If you continue it with the other agent, OpenCode switches the child's agent, and that agent starts its own Antigravity conversation from the child's transcript, under its own profile and restrictions.
 
 ## Use in a project
 
@@ -9,7 +9,7 @@ Run OpenCode's `general` and `explore` subagents in Antigravity CLI. The plugin 
 3. From your project, run `opencode debug agents` and check that `general` and `explore` use the `antigravity` provider.
 4. Run `agy -p /agents` and look for `opencode-general` and `opencode-explore`.
 
-General can edit workspace files. Explore has no file-editing or shell tools. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent, and `experimental.subagent_depth` applies as it does to other subagents. To restore OpenCode's own General and Explore, delete `.opencode/plugins/antigravity-subagents/` or add `"-antigravity-subagents"` to `plugins` in your config.
+General can edit workspace files. Explore has no file-editing or shell tools, unlike OpenCode's own Explore, which may run shell commands. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent, and `experimental.subagent_depth` applies as it does to other subagents. To restore OpenCode's own General and Explore, delete `.opencode/plugins/antigravity-subagents/` or add `"-antigravity-subagents"` to `plugins` in your config.
 
 Each turn runs with session-only Antigravity settings, whatever your saved Antigravity permission preset. Antigravity's file tools cannot read or write outside the workspace. General's terminal commands run in Antigravity's terminal sandbox, which blocks your home directory outside the workspace but allows reading system files and reading and writing temporary directories. Delegates can also read, but not change, the folders of the skills OpenCode has registered, such as another plugin's instructions installed outside the workspace. Before each turn the plugin lists the workspace's `.env` and `.env.*` files, except `.env.example`, and denies reading them to file tools and terminal commands. A file created during the turn is not covered until the next turn. A turn that Antigravity reports with a denied action fails with the denied tool named, even if Antigravity also replied. OpenCode does not retry a failed Antigravity turn, because a retry would repeat its file edits.
 
@@ -18,8 +18,11 @@ The provider is named **Antigravity (General & Explore)** in the model list, and
 General defaults to `antigravity/gemini-4-neon#medium` and Explore to `antigravity/gemini-4-hydrogen#medium`. Choose another model and effort as for any OpenCode agent, for example in your project config:
 
 ```jsonc
-"agents": {
-  "explore": { "model": "antigravity/gemini-4-hydrogen#high" }
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "explore": { "model": "antigravity/gemini-4-hydrogen#high" },
+  },
 }
 ```
 
