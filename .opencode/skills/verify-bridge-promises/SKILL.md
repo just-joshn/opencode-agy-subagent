@@ -24,7 +24,7 @@ node .opencode/skills/verify-bridge-promises/scripts/mutate.mts [promise ...]   
 
 ## Promises, coverage, and bounds
 
-Sync commit: `9c52346`. At this commit, the checks were confirmed to describe the files below.
+Sync commit: `8df703e`. At this commit, the checks were confirmed to describe the files below.
 
 | id             | Promise                                                                                                                                                                                                                                                                 | Covers                                                                                                                                        | Bound                                                                                                                                                                                                                        |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -48,7 +48,7 @@ Not covered: process-tree cleanup in `runAgy` and `stopPosixTree`, Windows, how 
 
 ## Known findings at the sync commit
 
-On `9c52346`, `check.mts` prints exactly these failure kinds, with 3,482 failing `stream` cases and 200 failing `secret-files` cases. Treat any other kind as new.
+On `8df703e`, `check.mts` prints exactly these failure kinds, with 3,482 failing `stream` cases and 200 failing `secret-files` cases. Treat any other kind as new.
 
 ```text
 stream        cancel rejected: Invalid state: Controller is already closed
@@ -66,7 +66,7 @@ secret-files  a secret reached as a symlink outside the workspace is not denied
 
 ## When a check fails
 
-1. Run `git diff 9c52346 -- <covered files>` to see what changed since the sync commit.
+1. Run `git diff 8df703e -- <covered files>` to see what changed since the sync commit.
 2. Read the failing kind and its example case. Each case is stated in the code's terms: agy lines, session mode, and interruption point. Replay it by running that promise alone.
 3. Decide which side is wrong. If the change breaks a promise in the README or CHANGELOG, it is a real bug, so report the counterexample and do not touch the oracle. If the change is intended and the docs were updated with it, update the oracle in `scripts/promises/<id>.mts` from the new docs, not from the new code. If the fixture models OpenCode, agy, or the filesystem wrongly, fix the fixture and say which assumption changed.
 4. Never widen an oracle until the failure disappears. If a known finding was fixed, delete its entry above.
