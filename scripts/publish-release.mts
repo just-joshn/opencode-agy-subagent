@@ -36,30 +36,6 @@ const publish = (command: string, args: string[]) => {
   execFileSync(command, args, { stdio: "inherit" });
 };
 
-// `gh api --paginate` prints one JSON array per page with nothing between them.
-function pages(output: string): unknown[] {
-  const values: unknown[] = [];
-  let depth = 0;
-  let start = -1;
-  let quoted = false;
-  let escaped = false;
-  for (let index = 0; index < output.length; index++) {
-    const character = output[index];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (character === "\\") escaped = true;
-      else if (character === '"') quoted = false;
-    } else if (character === '"') {
-      quoted = true;
-    } else if (character === "[" || character === "{") {
-      if (depth++ === 0) start = index;
-    } else if (character === "]" || character === "}") {
-      if (--depth === 0) values.push(JSON.parse(output.slice(start, index + 1)));
-    }
-  }
-  return values;
-}
-
 if ((process.env.GITHUB_REF ?? "") !== "refs/heads/main") fail("Only main can publish a release.");
 
 const bundle = process.argv[2];
@@ -106,9 +82,11 @@ for (const line of refs.split("\n").filter(Boolean)) {
 const tagSha = peeled || direct;
 if (tagSha !== "" && tagSha !== commit) fail(`${tag} already points to ${tagSha}, not ${commit}.`);
 
-const releases = pages(
-  run("gh", ["api", "--paginate", `repos/${repository}/releases`]),
-).flat() as Release[];
+const releases = (
+  JSON.parse(
+    run("gh", ["api", "--paginate", "--slurp", `repos/${repository}/releases`]),
+  ) as Release[][]
+).flat();
 const release = releases.find(({ tag_name }) => tag_name === tag);
 if (release) {
   if (!release.draft) {

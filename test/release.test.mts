@@ -282,7 +282,10 @@ if (command === "git") {
   if (process.env.FIXTURE_TAG_SHA) console.log(process.env.FIXTURE_TAG_SHA + "\\trefs/tags/" + process.env.TAG)
   if (process.env.FIXTURE_PEELED_SHA) console.log(process.env.FIXTURE_PEELED_SHA + "\\trefs/tags/" + process.env.TAG + "^{}")
 }
-if (command === "gh" && args[0] === "api") console.log(process.env.FIXTURE_RELEASES)
+if (command === "gh" && args[0] === "api") {
+  const pages = JSON.parse(process.env.FIXTURE_RELEASES)
+  console.log(args.includes("--slurp") ? JSON.stringify(pages) : pages.map((page) => JSON.stringify(page)).join(""))
+}
 if (command === "curl") {
   fs.writeFileSync(args[args.indexOf("-o") + 1], process.env.FIXTURE_REGISTRY)
   process.stdout.write(process.env.FIXTURE_STATUS)
@@ -309,7 +312,7 @@ if (command === "curl") {
         NPM_PUBLISH_ENABLED: "false",
         FIXTURE_TAG_SHA: "",
         FIXTURE_PEELED_SHA: "",
-        FIXTURE_RELEASES: "[]",
+        FIXTURE_RELEASES: "[[]]",
         FIXTURE_STATUS: "404",
         FIXTURE_REGISTRY: "{}",
         ...overrides,
@@ -375,11 +378,10 @@ test("release retry rejects a wrong digest, branch, or tag and skips an identica
   const released = invoke({
     FIXTURE_TAG_SHA: "b".repeat(40),
     FIXTURE_PEELED_SHA: revision,
-    FIXTURE_RELEASES:
-      JSON.stringify([{ tag_name: "v0.0.9", name: 'Older release ["stable"]' }]) +
-      JSON.stringify([
-        { tag_name: "v0.1.0", draft: false, assets: [{ name: tarball, digest: `sha256:${hash}` }] },
-      ]),
+    FIXTURE_RELEASES: JSON.stringify([
+      [{ tag_name: "v0.0.9", name: 'Older release ["stable"]' }],
+      [{ tag_name: "v0.1.0", draft: false, assets: [{ name: tarball, digest: `sha256:${hash}` }] }],
+    ]),
   });
   assert.equal(released.status, 0, released.stderr);
   assert.match(released.stdout, /already contains the verified tarball/);
@@ -397,7 +399,7 @@ test("a draft retries with the same asset and stays unpublished if npm fails", (
   const result = invoke({
     NPM_PUBLISH_ENABLED: "true",
     FIXTURE_RELEASES: JSON.stringify([
-      { tag_name: "v0.1.0", draft: true, target_commitish: revision },
+      [{ tag_name: "v0.1.0", draft: true, target_commitish: revision }],
     ]),
     FIXTURE_STATUS: "503",
   });
@@ -438,7 +440,7 @@ test("a retry promotes the GitHub draft without republishing matching npm bytes"
   const result = invoke({
     NPM_PUBLISH_ENABLED: "true",
     FIXTURE_RELEASES: JSON.stringify([
-      { tag_name: "v0.1.0", draft: true, target_commitish: revision },
+      [{ tag_name: "v0.1.0", draft: true, target_commitish: revision }],
     ]),
     FIXTURE_STATUS: "200",
     FIXTURE_REGISTRY: JSON.stringify({
@@ -480,7 +482,7 @@ test("a retry leaves the GitHub draft unpublished when npm integrity disagrees o
     const result = invoke({
       NPM_PUBLISH_ENABLED: "true",
       FIXTURE_RELEASES: JSON.stringify([
-        { tag_name: "v0.1.0", draft: true, target_commitish: revision },
+        [{ tag_name: "v0.1.0", draft: true, target_commitish: revision }],
       ]),
       FIXTURE_STATUS: "200",
       FIXTURE_REGISTRY: JSON.stringify(registry),
@@ -508,7 +510,7 @@ test("publication refuses a draft targeting another commit or a published asset 
   ] as const) {
     const result = invoke({
       FIXTURE_TAG_SHA: revision,
-      FIXTURE_RELEASES: JSON.stringify([{ tag_name: "v0.1.0", ...release }]),
+      FIXTURE_RELEASES: JSON.stringify([[{ tag_name: "v0.1.0", ...release }]]),
       NPM_PUBLISH_ENABLED: "true",
     });
     assert.equal(result.status, 1);
