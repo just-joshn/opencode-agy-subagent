@@ -30,15 +30,15 @@ export default [
   {
     promise: "hooks",
     file: INDEX,
-    find: "event.decision = { retry: false }\n    }, { providerID })",
-    replace: "event.decision = { retry: false }\n    })",
+    find: "{ retry: false };\n      },\n      { providerID },\n",
+    replace: "{ retry: false };\n      },\n",
     why: "Stops other providers' turns from retrying.",
   },
   {
     promise: "hooks",
     file: INDEX,
-    find: " && part.id.startsWith(TOOL_PREFIX)",
-    replace: "",
+    find: " &&\n  part.id.startsWith(TOOL_PREFIX);",
+    replace: ";",
     why: "Rewrites other providers' own server-side tool rows as text.",
   },
   {
@@ -51,8 +51,8 @@ export default [
   {
     promise: "hooks",
     file: INDEX,
-    find: "info.model = { providerID, id: Model.ID.make(model), variant: Model.VariantID.make(effort) }",
-    replace: "info.model = { providerID, id: Model.ID.make(model) }",
+    find: "            variant: Model.VariantID.make(effort),\n",
+    replace: "",
     why: "Drops the default effort from General and Explore.",
   },
   {
@@ -107,8 +107,8 @@ export default [
   {
     promise: "quota",
     file: RUN,
-    find: "remaining <= 0)",
-    replace: "remaining < 0)",
+    find: "remaining <= 0,",
+    replace: "remaining < 0,",
     why: "Treats a bucket at 0% as having quota left.",
   },
   {
@@ -128,8 +128,8 @@ export default [
   {
     promise: "stream",
     file: MODEL,
-    find: 'if (event.event === "init" && primary && conversation === undefined',
-    replace: 'if (event.event === "init" && conversation === undefined',
+    find: 'event.event === "init" &&\n              primary &&\n',
+    replace: 'event.event === "init" &&\n',
     why: "Lets a title turn replace the saved conversation.",
   },
   {
@@ -193,22 +193,22 @@ export default [
   {
     promise: "secret-files",
     file: RUN,
-    find: '"--hidden", ',
+    find: '        "--hidden",\n',
     replace: "",
     why: "Skips every .env file, since they are dotfiles.",
   },
   {
     promise: "secret-files",
     file: RUN,
-    find: '"--glob", "!.env.example", ',
+    find: '        "--glob",\n        "!.env.example",\n',
     replace: "",
     why: "Denies .env.example too.",
   },
   {
     promise: "secret-files",
     file: RUN,
-    find: "    if ((error as { code?: unknown }).code === 1) return []\n",
-    replace: "    return []\n",
+    find: "    if ((error as { code?: unknown }).code === 1) return [];\n",
+    replace: "    return [];\n",
     why: "Skips an unreadable directory and starts the turn anyway.",
   },
   {
