@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "description": "Project bundle for delegating OpenCode subagents to Antigravity CLI",
   "license": "MIT",
-  "type": "module",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/just-joshn/opencode-agy-subagent.git"
@@ -16,6 +15,12 @@
     ".opencode/skills/verify-opencode-agy-subagent",
     "CHANGELOG.md"
   ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "registry": "https://registry.npmjs.org"
+  },
   "scripts": {
     "typecheck": "tsc",
     "test": "tsc && node --test",
@@ -35,10 +40,5 @@
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2"
-  },
-  "publishConfig": {
-    "access": "public",
-    "provenance": true,
-    "registry": "https://registry.npmjs.org"
   }
 }

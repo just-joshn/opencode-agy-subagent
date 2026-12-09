@@ -2,9 +2,7 @@
   "mcpServers": {
     "search": {
       "command": "node",
-      "args": [
-        "${PLUGIN_ROOT}/search-mcp.mts"
-      ]
+      "args": ["${PLUGIN_ROOT}/search-mcp.mts"]
     }
   }
 }

@@ -10,4 +10,4 @@ updates:
       interval: weekly
     ignore:
       # Change this with the documented and tested OpenCode compatibility version.
-      - dependency-name: '@opencode/cli'
+      - dependency-name: "@opencode/cli"
