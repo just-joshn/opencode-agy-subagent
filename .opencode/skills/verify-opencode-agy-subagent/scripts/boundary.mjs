@@ -29,8 +29,12 @@ process.env.VERIFY_AGY_CALLS = calls
 
 const stored = new Map()
 let quotaFailures = 0
-const conversations = { get: async (key) => stored.get(key), set: async (key, value) => stored.set(key, value) }
-const model = (id) => antigravityModel(id, { directory: work, conversations, quotaFailed: () => quotaFailures++ })
+const conversations = {
+  get: async (session, agent) => stored.get(`${session}/${agent}`),
+  set: async (session, agent, value) => stored.set(`${session}/${agent}`, value),
+}
+const readable = async () => []
+const model = (id) => antigravityModel(id, { directory: work, conversations, readable, quotaFailed: () => quotaFailures++ })
 const lines = (...events) => events.map((event) => (typeof event === "string" ? event : JSON.stringify(event))).join("\n") + "\n"
 const result = (fields) => ({ event: "result", result: { conversation_id: "verify-1", ...fields } })
 const success = lines(result({ status: "SUCCESS", response: "OK" }))
@@ -61,7 +65,7 @@ const parts = await turn("general", "Reply OK")
 assert.deepEqual(parts.map(({ type }) => type), ["tool-call", "tool-result", "text-start", "text-delta", "text-end", "finish"])
 assert.equal(parts.find(({ type }) => type === "tool-call").providerExecuted, true)
 assert.equal(parts.at(-1).usage.inputTokens.total, 3)
-assert.equal(stored.get("ses_fixture"), "verify-1")
+assert.equal(stored.get("ses_fixture/general"), "verify-1")
 await turn("general", "Again")
 assert.equal(arg(invocations().at(-1).args, "--conversation"), "verify-1")
 await turn("general", "Titles never resume", { kind: "title" })
@@ -131,7 +135,7 @@ for (const [id, agent, expected] of [
   ["gemini-4-carbon", undefined, /run only for the General and Explore subagents/],
 ]) {
   await assert.rejects(
-    antigravityModel(id, { directory: work, conversations, quotaFailed() {} }).doStream({
+    antigravityModel(id, { directory: work, conversations, readable, quotaFailed() {} }).doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
       headers: agent === undefined ? {} : { [AGENT_HEADER]: agent },
     }),
@@ -153,6 +157,7 @@ await bridge.setup({
     get: async () => ({ data: { model: { providerID: "antigravity", id: "gemini-4-neon-high" } } }),
   },
   session: { hook: noop, get: noop },
+  skill: { list: async () => ({ data: [] }) },
   model: { default: noop },
   tool: { hook: async (name, fn) => { hooks[name] = fn } },
 })

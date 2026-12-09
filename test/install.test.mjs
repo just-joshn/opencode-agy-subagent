@@ -192,6 +192,9 @@ before(async () => {
   model = await startScriptedModel(delegateFromPrompt)
   const configHome = path.join(home, ".config")
   await mkdir(path.join(configHome, "opencode"), { recursive: true })
+  await mkdir(path.join(configHome, "opencode/skills/fixture-skill"), { recursive: true })
+  await writeFile(path.join(configHome, "opencode/skills/fixture-skill/SKILL.md"),
+    "---\nname: fixture-skill\ndescription: A skill installed outside the project.\n---\n\nRead worker.md.\n")
   await writeFile(path.join(configHome, "opencode/opencode.json"), JSON.stringify({
     model: "scripted/test",
     providers: {
@@ -357,7 +360,14 @@ test("delegations run as native child sessions that resume their Antigravity con
   assert.deepEqual(JSON.parse(arg(first.args, "--settings")), {
     toolPermission: "proceed-in-sandbox",
     allowNonWorkspaceAccess: false,
-    permissions: { allow: ["mcp(local-search_search/search_workspace)"], deny: [] },
+    permissions: {
+      allow: [
+        "mcp(local-search_search/search_workspace)",
+        `read_file(${path.join(root, "home/.config/opencode/skills/fixture-skill")})`,
+        `read_file(${path.join(project, ".opencode/skills/verify-opencode-agy-subagent")})`,
+      ],
+      deny: [],
+    },
   })
   assert.equal(arg(first.args, "--input-format"), "stream-json")
   assert.match(delivered(first), /^Delegated task:\n.*Find ROUTE_TARGET for explore$/s)
@@ -375,6 +385,20 @@ test("delegations run as native child sessions that resume their Antigravity con
   assert.equal(arg(generalArgs, "--model"), "gemini-4-neon")
   assert.equal(arg(generalArgs, "--effort"), "medium")
   assert.equal(generalArgs.filter((value) => value === "--model").length, 1)
+})
+
+test("a child continued with another agent keeps its history under the new agent's profile", async () => {
+  const general = await delegate("ROUTE_PROBE general")
+  const switched = await delegate(`ROUTE_PROBE explore ${general.child.id}`, general.parent)
+  assert.equal(switched.child.id, general.child.id)
+  assert.equal(switched.child.agent, "explore")
+  assert.deepEqual(switched.errors, [])
+  const fresh = (await calls()).at(-1)
+  assert.equal(arg(fresh.args, "--agent"), "opencode-explore")
+  assert.ok(!fresh.args.includes("--conversation"), "Explore resumed General's Antigravity conversation")
+  assert.match(delivered(fresh), /Find ROUTE_TARGET for general[\s\S]*AGY_REPLY opencode-general[\s\S]*Find ROUTE_TARGET for explore$/)
+  await delegate(`ROUTE_PROBE explore ${general.child.id}`, general.parent)
+  assert.equal(arg((await calls()).at(-1).args, "--conversation"), "opencode-explore-conversation")
 })
 
 test("other subagents keep OpenCode's native child sessions", async () => {
