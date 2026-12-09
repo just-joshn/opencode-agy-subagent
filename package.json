@@ -20,7 +20,8 @@
     "pack:release": "node scripts/release.mjs pack"
   },
   "devDependencies": {
-    "@opencode/cli": "2.4.5"
+    "@opencode/cli": "2.4.6",
+    "@opencode/plugin": "2.4.6"
   },
   "publishConfig": {
     "access": "public",

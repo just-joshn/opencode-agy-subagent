@@ -355,8 +355,8 @@ class Verification:
     def doctor(self):
         require(
             self.command("opencode-version", "opencode", "--version").strip()
-            == "opencode v2.4.5",
-            "Expected OpenCode 2.4.5",
+            == "opencode v2.4.6",
+            "Expected OpenCode 2.4.6",
         )
         require(
             self.command("agy-version", "agy", "--version").strip() == "1.5.26",

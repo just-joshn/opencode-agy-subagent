@@ -4,7 +4,7 @@ Run OpenCode's `general` and `explore` subagents in Antigravity CLI. The plugin 
 
 ## Use in a project
 
-1. Put OpenCode `2.4.5`, Antigravity CLI `1.5.26`, Node.js, and ripgrep (`rg`) on your `PATH`. Sign in to Antigravity with `agy`.
+1. Put OpenCode `2.4.6`, Antigravity CLI `1.5.26`, Node.js, and ripgrep (`rg`) on your `PATH`. Sign in to Antigravity with `agy`.
 2. Copy `.agents/agents/opencode-general/`, `.agents/agents/opencode-explore/`, `.agents/plugins/local-search/`, and `.opencode/plugins/antigravity-subagents/` into the same paths in your project. OpenCode loads plugins in `.opencode/plugins/` automatically, so your config needs no entry.
 3. From your project, run `opencode debug agents` and check that `general` and `explore` use the `antigravity` provider.
 4. Run `agy -p /agents` and look for `opencode-general` and `opencode-explore`.

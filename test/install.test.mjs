@@ -320,9 +320,9 @@ test("the tarball ships the project layout and nothing internal", () => {
   assert.deepEqual(leaked, [])
 })
 
-test("pinned OpenCode 2.4.5 runs General and Explore on the Antigravity provider", async () => {
+test("pinned OpenCode 2.4.6 runs General and Explore on the Antigravity provider", async () => {
   const { stdout: version } = await run(opencode, ["--version"])
-  assert.equal(version.trim(), "opencode v2.4.5")
+  assert.equal(version.trim(), "opencode v2.4.6")
   await until(async () =>
     (await api("/api/plugin")).find(({ id }) => id === "antigravity-subagents")?.state.status === "active", "plugin active")
   const agents = Object.fromEntries(JSON.parse((await cli("debug", "agents")).stdout).map((agent) => [agent.id, agent]))
