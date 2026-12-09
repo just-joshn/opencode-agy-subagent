@@ -69,7 +69,7 @@ export default {
         return { stdout: "", stderr: "" }
       }
       agy.secrets = async () => { started++; return [] }
-      const lm = model.antigravityModel("gemini-4-neon", { directory: "/workspace", conversations: { get: async () => undefined, set: async () => {} }, quotaFailed() {} })
+      const lm = model.antigravityModel("gemini-4-neon", { directory: "/workspace", conversations: { get: async () => undefined, set: async () => {} }, readable: async () => [], quotaFailed() {} })
       const allowed = agent === "general" || agent === "explore"
       let outcome
       try {

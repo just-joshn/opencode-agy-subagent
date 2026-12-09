@@ -51,9 +51,8 @@ async function settle(times = 4) {
   for (let i = 0; i < times; i++) await tick()
 }
 
-function expectedText(c, delivered) {
-  const streamed = delivered.filter((name) => name.startsWith("text ")).map((name) => JSON.parse(LINES[name]).step_update.text_delta).join("")
-  return streamed
+function expectedText(delivered) {
+  return delivered.filter((name) => name.startsWith("text ")).map((name) => JSON.parse(LINES[name]).step_update.text_delta).join("")
 }
 
 function checkShape(parts) {
@@ -140,11 +139,9 @@ async function runCase({ bridge, agy, model }, c) {
   const outcome = { parts: [], ended: undefined, cancel: undefined, quotaClears: 0, delivered: [] }
   try {
     if (c.interrupt[0] === "abort before start") external.abort()
-    const lm = sdk.sdk.languageModel("gemini-4-neon")
-    const original = lm.doStream
     let stream
     try {
-      ;({ stream } = await original.call(lm, {
+      ;({ stream } = await sdk.sdk.languageModel("gemini-4-neon").doStream({
         prompt: HISTORY,
         headers: {
           [model.AGENT_HEADER]: "general",
@@ -253,7 +250,7 @@ function verify(c, o) {
       for (const pattern of cause) must(pattern.test(message), `error "${message}" does not say ${pattern}`)
     }
     const text = o.parts.filter(({ type }) => type === "text-delta").map(({ delta }) => delta).join("")
-    const streamed = expectedText(c, o.delivered)
+    const streamed = expectedText(o.delivered)
     const want = streamed || (c.end === "ok" ? "Alpha" : "")
     must(text === want, `text "${text}", expected "${want}"`)
     const rows = o.delivered.filter((name) => name === "tool done" || name === "tool error")
