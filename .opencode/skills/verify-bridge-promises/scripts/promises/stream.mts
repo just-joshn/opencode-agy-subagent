@@ -22,7 +22,6 @@ type Outcome = {
   parts: Part[]
   ended?: string
   cancel?: string
-  quotaClears: number
   delivered: string[]
   cancelledAt?: number
   abortedAt?: number
@@ -128,7 +127,6 @@ async function runCase({ bridge, agy, model }: Awaited<ReturnType<typeof load>>,
 
   const external = new AbortController()
   const proc: ProcessState = { started: 0, closed: false, abortedWhileRunning: false, deliveredAfterInterrupt: false }
-  let quotaClears = 0
   agy.run = (args, directory, signal, options) => {
     const { onLine, input } = options!
     signal.throwIfAborted()
@@ -166,7 +164,7 @@ async function runCase({ bridge, agy, model }: Awaited<ReturnType<typeof load>>,
   process.on("unhandledRejection", onUnhandled)
   process.on("uncaughtException", onUnhandled)
 
-  const outcome: Outcome = { parts: [], ended: undefined, cancel: undefined, quotaClears: 0, delivered: [] }
+  const outcome: Outcome = { parts: [], ended: undefined, cancel: undefined, delivered: [] }
   try {
     if (c.interrupt[0] === "abort before start") external.abort()
     let stream: ReadableStream<Part> | undefined
@@ -186,7 +184,7 @@ async function runCase({ bridge, agy, model }: Awaited<ReturnType<typeof load>>,
     }
     if (stream) {
       const reader = stream.getReader()
-      ;(async () => {
+      void (async () => {
         try {
           for (;;) {
             const { done, value } = await reader.read()
@@ -286,7 +284,7 @@ function verify(c: Script, o: Awaited<ReturnType<typeof runCase>>) {
     must(text === want, `text "${text}", expected "${want}"`)
     const rows = o.delivered.filter((name) => name === "tool done" || name === "tool error")
     const calls = o.parts.filter((part): part is Extract<Part, { type: "tool-call" }> => part.type === "tool-call").map(({ toolName }) => toolName)
-    must(JSON.stringify(calls) === JSON.stringify(rows.map((name) => (name === "tool done" ? "read_file" : "run_command"))), `tool rows ${calls}`)
+    must(JSON.stringify(calls) === JSON.stringify(rows.map((name) => (name === "tool done" ? "read_file" : "run_command"))), `tool rows ${calls.join(",")}`)
     const errorsFlagged = o.parts.filter(({ type, isError }: Part & { isError?: boolean }) => type === "tool-result" && isError).length
     must(errorsFlagged === rows.filter((name) => name === "tool error").length, "a tool row's error flag is wrong")
   }

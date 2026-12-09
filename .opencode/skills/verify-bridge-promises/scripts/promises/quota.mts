@@ -89,7 +89,7 @@ export default {
                   ? (now < reading.exhaustedUntil ? "never" : now === reading.exhaustedUntil ? "may" : "must")
                   : (now - reading.at < MINUTE ? "never" : now - reading.at === MINUTE ? "may" : "must")
               let fetched = 0
-              agy.run = async (args) => {
+              agy.run = async () => {
                 fetched++
                 if (usageDown) throw new Error("agy exited with 1")
                 return {

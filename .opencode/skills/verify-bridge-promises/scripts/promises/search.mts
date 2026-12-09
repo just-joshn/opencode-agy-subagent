@@ -71,7 +71,7 @@ async function talk(serverPath: string, cwd: string, requests: ReturnType<typeof
 const call = (id: number, args: unknown) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "search_workspace", ...(args === "omit" ? {} : { arguments: args }) } })
 const valid = (args: { query?: unknown } | string | null) => {
   if (args === null || typeof args !== "object" || Object.keys(args).length !== 1 || typeof args.query !== "string") return false
-  const length = [...args.query].length
+  const length = Array.from(args.query).length
   return length >= 1 && length <= 256 && !/[\0\r\n]/.test(args.query)
 }
 const snapshot = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -94,7 +94,7 @@ export default {
       const shapes = [{}, { query: 5 }, { query: "a", extra: 1 }, null, "omit", { query: ["a"] }, { query: "" }]
       const queries = [""]
       for (let length = 1; length <= 3; length++) {
-        for (const query of [...queries]) if ([...query].length === length - 1) for (const char of ALPHABET) queries.push(query + char)
+        for (const query of queries.filter((query) => Array.from(query).length === length - 1)) for (const char of ALPHABET) queries.push(query + char)
       }
       for (const [count, unit] of [[255, "a"], [256, "a"], [257, "a"], [256, "🙂"], [257, "🙂"], [128, "\uD800"]] as const) queries.push(unit.repeat(count))
       queries.push(`${"a".repeat(255)}🙂`, `${"a".repeat(256)}🙂`)

@@ -45,11 +45,11 @@ function versions() {
   return inputs
 }
 
-const digits = (text: string) => text.length > 0 && [...text].every((char) => char >= "0" && char <= "9")
+const digits = (text: string) => text.length > 0 && Array.from(text).every((char) => char >= "0" && char <= "9")
 const natural = (text: string) => digits(text) && (text.length === 1 || text[0] !== "0")
 const letter = (char: string) => Boolean(char) && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".includes(char)
 const identifiers = (text: string) => text.split(".").every((id) =>
-  id.length && [...id].every((char) => letter(char) || digits(char) || char === "-"))
+  id.length && Array.from(id).every((char) => letter(char) || digits(char) || char === "-"))
 
 function versionOracle(version: string) {
   const [numberAndPre, metadata, ...extra] = version.split("+")
@@ -93,7 +93,7 @@ function notesOracle(markdown: string) {
   for (const line of markdown.split(/\r?\n/)) {
     const text = line.trimStart()
     const prefix = line.slice(0, line.length - text.length)
-    if (prefix.length <= 3 && [...prefix].every((char) => char === " ")) {
+    if (prefix.length <= 3 && Array.from(prefix).every((char) => char === " ")) {
       const marker = text[0]
       let count = 0
       while (count < text.length && text[count] === marker) count++

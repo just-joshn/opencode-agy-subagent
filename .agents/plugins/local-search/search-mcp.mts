@@ -39,7 +39,7 @@ async function search(params: JsonRpcRequest["params"]): Promise<SearchResult> {
   const args = params.arguments
   const query = args?.query
   if (typeof query !== "string" || Object.keys(args ?? {}).length !== 1 ||
-      !query || [...query].length > maxQueryLength || /[\0\r\n]/.test(query)) {
+      !query || Array.from(query).length > maxQueryLength || /[\0\r\n]/.test(query)) {
     throw new Error(`Expected one single-line query of 1 to ${maxQueryLength} characters`)
   }
 
