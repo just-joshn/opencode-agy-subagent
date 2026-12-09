@@ -7,6 +7,7 @@ The caller can pass a child's `sessionID` to the same agent from the same parent
 - `continue-general` and `continue-explore` keep the same conversation and recall the original answer.
 - `continue-restart` resumes the same Antigravity conversation after a server restart.
 - `continue-parallel` independent concurrent calls get distinct child sessions and the right replies.
+- `continue-switch` a child continued with the other agent keeps its history under that agent's restrictions.
 
 ## How to get to it (user POV)
 

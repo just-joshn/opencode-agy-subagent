@@ -1,3 +1,4 @@
+import { dirname, isAbsolute } from "node:path"
 import { AGENT_HEADER, antigravityModel, KIND_HEADER, PROVIDER, TOOL_PREFIX } from "./language-model.mjs"
 import { AGENTS, MODELS, exhaustedBucket, runAgy } from "./run-agy.mjs"
 
@@ -60,9 +61,16 @@ export default {
     }
 
     const conversations = {
-      get: async (session) => (await ctx.storage.get(`conversation:${session}`))?.conversation,
-      set: (session, conversation) => ctx.storage.set(`conversation:${session}`, { conversation }),
+      get: async (session, agent) => {
+        const stored = await ctx.storage.get(`conversation:${session}`)
+        return stored?.agent === agent ? stored.conversation : undefined
+      },
+      set: (session, agent, conversation) => ctx.storage.set(`conversation:${session}`, { agent, conversation }),
     }
+
+    // Delegates may read the skills OpenCode registered, such as another plugin's instructions outside the workspace.
+    const readable = async () =>
+      (await ctx.skill.list()).data.flatMap(({ path }) => (isAbsolute(path ?? "") ? [dirname(path)] : []))
 
     await ctx.provider.transform((providers) => {
       providers.update(PROVIDER, (provider) => {
@@ -87,6 +95,7 @@ export default {
           antigravityModel(model, {
             directory,
             conversations,
+            readable,
             quotaFailed: () => quota.delete(MODELS[model].quota),
           }),
       }

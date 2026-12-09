@@ -50,14 +50,14 @@ export async function secretFiles(directory) {
  * The agy arguments and standard input for one turn. The prompt goes to standard input, which has no size limit.
  * An explicit model runs at the given effort only; the defaults apply when neither is given.
  */
-export function agyCall(agent, { prompt, conversation, model, effort, secrets = [] }) {
+export function agyCall(agent, { prompt, conversation, model, effort, secrets = [], readable = [] }) {
   const selected = model === undefined ? AGENTS[agent] : { model, effort }
   // Session-only settings that override the user's saved Antigravity permission preset.
   const settings = {
     toolPermission: "proceed-in-sandbox",
     allowNonWorkspaceAccess: false,
     permissions: {
-      allow: ["mcp(local-search_search/search_workspace)"],
+      allow: ["mcp(local-search_search/search_workspace)", ...readable.map((directory) => `read_file(${directory})`)],
       deny: secrets.map((file) => `read_file(${file})`),
     },
   }

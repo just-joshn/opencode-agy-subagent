@@ -48,10 +48,11 @@ function failure(result) {
 
 /**
  * An AI SDK language model whose turns run in Antigravity CLI under the calling agent's profile. Each OpenCode
- * session keeps one Antigravity conversation, so later turns resume it. Antigravity runs its own tools; they
+ * session keeps one Antigravity conversation per agent, so later turns resume it. After OpenCode switches a child to
+ * another agent, that agent starts its own conversation from the transcript, under its own profile. Antigravity runs its own tools; they
  * appear as provider-executed calls, and OpenCode's tools are never called.
  */
-export function antigravityModel(model, { directory, conversations, quotaFailed }) {
+export function antigravityModel(model, { directory, conversations, readable, quotaFailed }) {
   return {
     specificationVersion: "v3",
     provider: PROVIDER,
@@ -73,9 +74,10 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
       const effort = options.providerOptions?.[PROVIDER]?.effort
       const session = headers[SESSION_HEADER]
       const primary = headers[KIND_HEADER] === "primary" && session !== undefined
-      const conversation = primary ? await conversations.get(session) : undefined
+      const conversation = primary ? await conversations.get(session, agent) : undefined
       const prompt = promptText(options.prompt, conversation !== undefined)
       const secrets = await secretFiles(directory)
+      const skills = await readable()
       const abort = new AbortController()
       const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, abort.signal]) : abort.signal
 
@@ -106,7 +108,7 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
               return
             }
             if (event.event === "init" && primary && conversation === undefined) {
-              pending.push(conversations.set(session, event.conversation_id))
+              pending.push(conversations.set(session, agent, event.conversation_id))
             }
             const step = event.step_update
             if (step?.step_type === "agent_response" && step.text_delta) {
@@ -152,7 +154,7 @@ export function antigravityModel(model, { directory, conversations, quotaFailed 
             }
           }
 
-          const call = agyCall(agent, { prompt, conversation, model, effort, secrets })
+          const call = agyCall(agent, { prompt, conversation, model, effort, secrets, readable: skills })
           task = runAgy(call.args, directory, signal, { onLine, input: call.input })
             .then(
               () => {
