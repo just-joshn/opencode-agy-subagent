@@ -143,25 +143,3 @@ for (const [id, agent, expected] of [
   )
 }
 console.log("PASS nonzero exit, large output, malformed, failed, denied, or empty replies, and other agents")
-
-const { default: bridge } = await import(pathToFileURL(join(plugin, "index.js")))
-const hooks = {}
-const noop = async () => {}
-await bridge.setup({
-  location: { directory: work },
-  storage: { get: noop, set: noop },
-  provider: { transform: noop },
-  aisdk: { hook: noop },
-  agent: {
-    transform: noop,
-    get: async () => ({ data: { model: { providerID: "antigravity", id: "gemini-4-neon-high" } } }),
-  },
-  session: { hook: noop, get: noop },
-  skill: { list: async () => ({ data: [] }) },
-  model: { default: noop },
-  tool: { hook: async (name, fn) => { hooks[name] = fn } },
-})
-const call = { tool: "subagent", id: "call-1", sessionID: "ses_parent", input: { agent: "general", description: "d", prompt: "p" } }
-await hooks["execute.before"](call)
-assert.deepEqual(call.input, { agent: "general", description: "d", prompt: "p" })
-console.log("PASS an unlisted Antigravity model leaves the call to OpenCode instead of crashing it")

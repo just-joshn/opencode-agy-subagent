@@ -7,6 +7,7 @@ export default [
   { promise: "hooks", file: INDEX, find: "session.parentID === undefined ? \"\" : session.agent", replace: "session.agent", why: "Lets a main session on General run in Antigravity." },
   { promise: "hooks", file: MODEL, find: "if (!Object.hasOwn(AGENTS, agent))", replace: "if (!(agent in AGENTS))", why: "Lets an agent named after an Object property through the guard." },
   { promise: "hooks", file: INDEX, find: "event.decision = { retry: false }", replace: "event.decision = { retry: true }", why: "Retries a failed Antigravity turn, repeating its edits." },
+  { promise: "hooks", file: INDEX, find: "event.decision = { retry: false }\n    }, { providerID })", replace: "event.decision = { retry: false }\n    })", why: "Stops other providers' turns from retrying." },
   { promise: "hooks", file: INDEX, find: " && part.id.startsWith(TOOL_PREFIX)", replace: "", why: "Rewrites other providers' own server-side tool rows as text." },
   { promise: "hooks", file: INDEX, find: ".slice(0, 60)", replace: ".slice(0, 80)", why: "Writes titles longer than 60 characters." },
   { promise: "hooks", file: INDEX, find: "info.model = { providerID: PROVIDER, id: model, variant: effort }", replace: "info.model = { providerID: PROVIDER, id: model }", why: "Drops the default effort from General and Explore." },

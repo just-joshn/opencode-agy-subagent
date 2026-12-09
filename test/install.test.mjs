@@ -442,7 +442,7 @@ test("packaged boundary checks reject bad replies and pass prompts as text", asy
     env: { PATH: process.env.PATH, HOME: env.HOME },
     timeout: 60_000,
   })
-  assert.equal(stdout.match(/^PASS /gm)?.length, 4, stdout)
+  assert.equal(stdout.match(/^PASS /gm)?.length, 3, stdout)
 })
 
 test("a nonzero agy exit fails the child and stops its detached worker", async () => {

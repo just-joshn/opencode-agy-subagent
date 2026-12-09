@@ -1,4 +1,5 @@
 import { dirname, isAbsolute } from "node:path"
+import { Model, Plugin, Provider } from "@opencode/plugin"
 import { AGENT_HEADER, antigravityModel, KIND_HEADER, PROVIDER, TOOL_PREFIX } from "./language-model.mjs"
 import { AGENTS, MODELS, exhaustedBucket, runAgy } from "./run-agy.mjs"
 
@@ -38,7 +39,7 @@ function prepend(result, notice) {
   }
 }
 
-export default {
+export default Plugin.define({
   id: "antigravity-subagents",
 
   async setup(ctx) {
@@ -72,24 +73,30 @@ export default {
     const readable = async () =>
       (await ctx.skill.list()).data.flatMap(({ path }) => (isAbsolute(path ?? "") ? [dirname(path)] : []))
 
-    await ctx.provider.transform((providers) => {
-      providers.update(PROVIDER, (provider) => {
-        provider.name = "Antigravity (General & Explore)"
-        provider.activation = "enabled"
-        provider.package = `aisdk:${PROVIDER}`
-      })
-      for (const [id, { name, efforts }] of Object.entries(MODELS)) {
-        providers.models.update(PROVIDER, id, (model) => {
-          model.name = name
-          model.capabilities = { tools: false, input: ["text"], output: ["text"] }
-          model.limit.context = 1_000_000
-          model.variants = efforts.map((effort) => ({ id: effort, settings: { effort } }))
-        })
+    const providerID = Provider.ID.make(PROVIDER)
+    const models = Object.entries(MODELS).map(([id, { name, efforts }]) => {
+      const model = Model.Info.default(providerID, Model.ID.make(id))
+      return {
+        ...model,
+        name,
+        capabilities: { tools: false, input: ["text"], output: ["text"] },
+        limit: { ...model.limit, context: 1_000_000 },
+        variants: efforts.map((effort) => ({ id: effort, settings: { effort } })),
       }
+    })
+    await ctx.provider.transform((editor) => {
+      editor.add({
+        info: {
+          ...Provider.Info.empty(providerID),
+          name: "Antigravity (General & Explore)",
+          activation: "enabled",
+          package: `aisdk:${PROVIDER}`,
+        },
+        models,
+      })
     })
 
     await ctx.aisdk.hook("sdk", (event) => {
-      if (event.model.providerID !== PROVIDER) return
       event.sdk = {
         languageModel: (model) =>
           antigravityModel(model, {
@@ -99,32 +106,30 @@ export default {
             quotaFailed: () => quota.delete(MODELS[model].quota),
           }),
       }
-    })
+    }, { providerID })
 
     // Only a General or Explore child session may run here. A main session sends no agent, so the model refuses it.
     await ctx.session.hook("model.request", async (event) => {
-      if (event.model.providerID !== PROVIDER) return
       const session = await ctx.session.get({ sessionID: event.sessionID })
       event.headers[KIND_HEADER] = event.kind
       event.headers[AGENT_HEADER] = session.parentID === undefined ? "" : session.agent
-    })
+    }, { providerID })
 
     // A title would otherwise cost a full Antigravity turn with the agent's tools.
     await ctx.session.hook("title", (event) => {
-      if (event.model.providerID !== PROVIDER) return
       const request = event.messages.findLast(({ role }) => role === "user")?.content.find(({ type }) => type === "text")?.text ?? ""
       // OpenCode quotes the conversation's first message inside <message> tags.
       const message = request.match(/<message>\s*([\s\S]*?)\s*<\/message>/)?.[1] ?? request
       event.result = message.trim().split("\n")[0].slice(0, 60) || "Antigravity subagent"
-    })
+    }, { providerID })
 
     await ctx.session.hook("context", withoutAntigravityTools)
     await ctx.session.hook("compaction", withoutAntigravityTools)
 
     // A retry would replay a whole Antigravity turn, including its file edits.
     await ctx.session.hook("retry", (event) => {
-      if (event.model.providerID === PROVIDER) event.decision = { retry: false }
-    })
+      event.decision = { retry: false }
+    }, { providerID })
 
     // A model set for General or Explore in the OpenCode config is applied after this default.
     await ctx.agent.transform((editor) => {
@@ -184,4 +189,4 @@ export default {
       if (event.status === "completed") event.result = prepend(event.result, notice)
     })
   },
-}
+})

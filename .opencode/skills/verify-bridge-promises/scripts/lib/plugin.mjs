@@ -34,7 +34,11 @@ export async function load(code) {
 export async function setup(bridge, { directory = "/workspace", agents = {}, sessions = new Map(), defaultModel, storage } = {}) {
   const hooks = {}
   const transforms = {}
-  const hook = (scope) => async (name, fn) => { hooks[`${scope}.${name}`] = fn }
+  // OpenCode runs a hook registered with { providerID } only for that provider's models.
+  const hook = (scope) => async (name, fn, options) => {
+    hooks[`${scope}.${name}`] = options?.providerID === undefined ? fn
+      : async (event) => { if (event.model?.providerID === options.providerID) await fn(event) }
+  }
   const memory = new Map()
   await bridge.setup({
     location: { directory },

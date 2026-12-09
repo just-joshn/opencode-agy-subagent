@@ -145,8 +145,10 @@ export default {
     const listed = {}
     const provider = {}
     transforms.provider({
-      update: (id, fn) => fn(id === "antigravity" ? provider : {}),
-      models: { update: (pid, id, fn) => { const m = { limit: {} }; fn(m); listed[`${pid}/${id}`] = m } },
+      add: ({ info, models }) => {
+        if (info.id === "antigravity") Object.assign(provider, info)
+        for (const m of models) listed[`${m.providerID}/${m.id}`] = m
+      },
     })
     for (const [id, { efforts }] of Object.entries(real.MODELS)) {
       const m = listed[`antigravity/${id}`]

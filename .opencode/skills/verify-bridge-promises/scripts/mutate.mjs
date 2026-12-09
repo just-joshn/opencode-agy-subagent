@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process"
-import { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -21,6 +21,8 @@ async function attempt(mutant) {
   const copy = realpathSync(mkdtempSync(join(tmpdir(), "verify-mutant-")))
   try {
     cpSync(code, copy, { recursive: true, filter: (path) => !/[/\\](node_modules|\.git)$/.test(path) })
+    // The plugin imports @opencode/plugin, which OpenCode provides at runtime and the checkout installs for tests.
+    symlinkSync(join(code, "node_modules"), join(copy, "node_modules"), "dir")
     const target = join(copy, mutant.file)
     const source = readFileSync(target, "utf8")
     const count = source.split(mutant.find).length - 1
