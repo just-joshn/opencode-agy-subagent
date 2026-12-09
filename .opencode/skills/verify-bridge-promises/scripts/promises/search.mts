@@ -3,7 +3,10 @@ import { spawn, execFileSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { failures } from "../lib/plugin.mjs"
+import { failures, type PromiseCheck } from "../lib/plugin.mts"
+
+type Reply = { id: number; result?: { isError?: boolean; content: { text: string }[] } }
+type SearchResult = { matches: string[]; truncated: boolean }
 
 const ALPHABET = ["a", "\0", "\r", "\n", "\t", "🙂", "\uD800", "-", "*"]
 const NEEDLE = "NEEDLE_7Q"
@@ -41,18 +44,18 @@ function workspace() {
   return { root, work, server }
 }
 
-async function talk(serverPath, cwd, requests) {
+async function talk(serverPath: string, cwd: string, requests: ReturnType<typeof call>[]) {
   const child = spawn(process.execPath, [serverPath], { cwd, stdio: ["pipe", "pipe", "inherit"] })
-  const replies = new Map()
+  const replies = new Map<number, Reply>()
   let buffered = ""
-  const done = new Promise((resolve, reject) => {
+  const done = new Promise<void>((resolve, reject) => {
     child.on("error", reject)
     child.stdout.on("data", (chunk) => {
       buffered += chunk
       const lines = buffered.split("\n")
-      buffered = lines.pop()
+      buffered = lines.pop()!
       for (const line of lines) {
-        const reply = JSON.parse(line)
+        const reply: Reply = JSON.parse(line)
         replies.set(reply.id, reply)
       }
       if (replies.size === requests.length) resolve()
@@ -65,13 +68,13 @@ async function talk(serverPath, cwd, requests) {
   return replies
 }
 
-const call = (id, args) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "search_workspace", ...(args === "omit" ? {} : { arguments: args }) } })
-const valid = (args) => {
+const call = (id: number, args: unknown) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "search_workspace", ...(args === "omit" ? {} : { arguments: args }) } })
+const valid = (args: { query?: unknown } | string | null) => {
   if (args === null || typeof args !== "object" || Object.keys(args).length !== 1 || typeof args.query !== "string") return false
   const length = [...args.query].length
   return length >= 1 && length <= 256 && !/[\0\r\n]/.test(args.query)
 }
-const snapshot = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true })
+const snapshot = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => `${join(entry.parentPath, entry.name)}:${readFileSync(join(entry.parentPath, entry.name), "utf8")}`)
   .sort()
@@ -93,7 +96,7 @@ export default {
       for (let length = 1; length <= 3; length++) {
         for (const query of [...queries]) if ([...query].length === length - 1) for (const char of ALPHABET) queries.push(query + char)
       }
-      for (const [count, unit] of [[255, "a"], [256, "a"], [257, "a"], [256, "🙂"], [257, "🙂"], [128, "\uD800"]]) queries.push(unit.repeat(count))
+      for (const [count, unit] of [[255, "a"], [256, "a"], [257, "a"], [256, "🙂"], [257, "🙂"], [128, "\uD800"]] as const) queries.push(unit.repeat(count))
       queries.push(`${"a".repeat(255)}🙂`, `${"a".repeat(256)}🙂`)
       const argsList = [...shapes, ...queries.map((query) => ({ query }))]
       const before = snapshot(work)
@@ -108,7 +111,7 @@ export default {
 
       cases++
       const found = await talk(server, root, [call(1, { query: NEEDLE })])
-      const { matches } = JSON.parse(found.get(1).result.content[0].text)
+      const { matches }: SearchResult = JSON.parse(found.get(1)!.result!.content[0].text)
       const files = matches.map((line) => line.split(":")[0].replace(/^\.\//, "")).sort()
       const want = Object.entries(PLACES).filter(([, verdict]) => verdict === "match").map(([path]) => path).sort()
       for (const file of files) if (!want.includes(file)) bad.add({ case: file, expected: "not returned", actual: "returned" }, "returned a hidden, ignored, symlinked, or outside file")
@@ -119,7 +122,7 @@ export default {
         cases++
         writeFileSync(join(work, "many.txt"), Array.from({ length: count }, (_, i) => `MANY_${width} ${i} ${"x".repeat(width)}`).join("\n") + "\n")
         const reply = await talk(server, root, [call(1, { query: `MANY_${width}` })])
-        const result = JSON.parse(reply.get(1).result.content[0].text)
+        const result: SearchResult = JSON.parse(reply.get(1)!.result!.content[0].text)
         const bytes = count * (width + 25)
         const cut = count > 100 || bytes > 64 * 1024
         if (result.matches.length !== Math.min(count, 100) || result.truncated !== cut) {
@@ -134,4 +137,4 @@ export default {
     }
     return { cases, failures: bad.list, failed: bad.total, kinds: bad.kinds }
   },
-}
+} satisfies PromiseCheck

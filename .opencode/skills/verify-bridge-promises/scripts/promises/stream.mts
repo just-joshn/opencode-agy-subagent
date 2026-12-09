@@ -1,8 +1,37 @@
 // Bound: up to 2 non-result agy lines from LINES, then any one RESULT or none, any EXIT, every interruption point, every SESSION mode, plus spawn failure and abort before start.
-import { failures, load, setup } from "../lib/plugin.mjs"
+import type { LanguageModelV3Prompt, LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import type { Conversations } from "../../../../plugins/antigravity-subagents/language-model.mts"
+import { failures, load, setup, type PromiseCheck, type SdkEvent } from "../lib/plugin.mts"
 
-const step = (fields) => JSON.stringify({ event: "step_update", step_update: { conversation_id: "conv-new", ...fields } })
-const LINES = {
+type Part = LanguageModelV3StreamPart
+type Interrupt = ["none" | "race" | "abort before start"] | ["cancel" | "abort", number]
+type Script = { events: string[]; end: string; exit: string; interrupt: Interrupt; session: string }
+type SavedConversation = { agent: Parameters<Conversations["set"]>[1]; conversation: Parameters<Conversations["set"]>[2] }
+type ProcessState = {
+  started: number
+  closed: boolean
+  abortedWhileRunning: boolean
+  deliveredAfterInterrupt: boolean
+  args?: string[]
+  input?: string
+  close?: (code: number | null, stderr: string) => void
+  line?: (line: string) => void
+  spawnFails?: () => void
+}
+type Outcome = {
+  parts: Part[]
+  ended?: string
+  cancel?: string
+  quotaClears: number
+  delivered: string[]
+  cancelledAt?: number
+  abortedAt?: number
+  exitedCleanly?: boolean
+  closedBeforeStorage?: boolean
+}
+
+const step = (fields: object) => JSON.stringify({ event: "step_update", step_update: { conversation_id: "conv-new", ...fields } })
+const LINES: Record<string, string> = {
   garbage: "agy: warming up",
   init: JSON.stringify({ event: "init", conversation_id: "conv-new" }),
   "text 1": step({ step_index: 1, step_type: "agent_response", state: "ACTIVE", text_delta: "Al" }),
@@ -11,8 +40,8 @@ const LINES = {
   "tool error": step({ step_index: 4, step_type: "tool", state: "ERROR", tool_name: "run_command", tool_info: { parameters: { CommandLine: "ls" } } }),
   "tool active": step({ step_index: 5, step_type: "tool", state: "ACTIVE", tool_name: "read_file" }),
 }
-const result = (fields) => JSON.stringify({ event: "result", result: { conversation_id: "conv-new", ...fields } })
-const RESULT = {
+const result = (fields: object) => JSON.stringify({ event: "result", result: { conversation_id: "conv-new", ...fields } })
+const RESULT: Record<string, string | undefined> = {
   none: undefined,
   ok: result({ status: "SUCCESS", response: "Alpha", usage: { input_tokens: 3, output_tokens: 2 } }),
   blank: result({ status: "SUCCESS", response: "  " }),
@@ -22,21 +51,21 @@ const RESULT = {
   quota: result({ status: "ERROR", error: "RESOURCE_EXHAUSTED: quota exceeded" }),
   "no status": result({}),
 }
-const EXIT = { "exit 0": [0, ""], "exit 1 with stderr": [1, "boom on stderr"], "exit 7 silently": [7, ""] }
+const EXIT: Record<string, [number, string]> = { "exit 0": [0, ""], "exit 1 with stderr": [1, "boom on stderr"], "exit 7 silently": [7, ""] }
 const SESSION = ["fresh", "fresh, storage slow", "fresh, storage fails", "resumed", "title"]
-const HISTORY = [
+const HISTORY: LanguageModelV3Prompt = [
   { role: "system", content: "You are General." },
   { role: "user", content: [{ type: "text", text: "First" }] },
   { role: "assistant", content: [{ type: "text", text: "Earlier" }] },
   { role: "user", content: [{ type: "text", text: "LATEST" }] },
 ]
 
-function* scripts() {
+function* scripts(): Generator<Script> {
   const names = Object.keys(LINES)
   const prefixes = [[], ...names.map((a) => [a]), ...names.flatMap((a) => names.map((b) => [a, b]))]
   for (const lines of prefixes) for (const end of Object.keys(RESULT)) for (const exit of Object.keys(EXIT)) {
     const events = [...lines, ...(end === "none" ? [] : [`result ${end}`]), exit]
-    const interrupts = [["none"], ["race"]]
+    const interrupts: Interrupt[] = [["none"], ["race"]]
     for (let at = 0; at <= events.length; at++) interrupts.push(["cancel", at], ["abort", at])
     for (const interrupt of interrupts) for (const session of SESSION) yield { events, end, exit, interrupt, session }
   }
@@ -46,18 +75,18 @@ function* scripts() {
   }
 }
 
-const tick = () => new Promise((resolve) => setImmediate(resolve))
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 async function settle(times = 4) {
   for (let i = 0; i < times; i++) await tick()
 }
 
-function expectedText(delivered) {
-  return delivered.filter((name) => name.startsWith("text ")).map((name) => JSON.parse(LINES[name]).step_update.text_delta).join("")
+function expectedText(delivered: string[]) {
+  return delivered.filter((name) => name.startsWith("text ")).map((name) => (JSON.parse(LINES[name]) as { step_update: { text_delta: string } }).step_update.text_delta).join("")
 }
 
-function checkShape(parts) {
-  let open
-  let terminal
+function checkShape(parts: Part[]) {
+  let open: string | undefined
+  let terminal: "finish" | "error" | undefined
   for (const [index, part] of parts.entries()) {
     if (terminal) throw new Error(`${part.type} after ${terminal}`)
     if (part.type === "text-start") {
@@ -73,53 +102,54 @@ function checkShape(parts) {
       if (part.type === "tool-call") {
         const next = parts[index + 1]
         if (next?.type !== "tool-result" || next.toolCallId !== part.toolCallId || next.toolName !== part.toolName) throw new Error("tool-call without its tool-result")
-        if (!part.providerExecuted || !next.providerExecuted) throw new Error("tool row not provider-executed")
+        if (!part.providerExecuted || !(next as typeof next & { providerExecuted?: boolean }).providerExecuted) throw new Error("tool row not provider-executed")
       }
       if (part.type === "finish" || part.type === "error") terminal = part.type
     }
   }
 }
 
-async function runCase({ bridge, agy, model }, c) {
-  const stored = new Map()
+async function runCase({ bridge, agy, model }: Awaited<ReturnType<typeof load>>, c: Script) {
+  const stored = new Map<string, SavedConversation>()
   if (c.session === "resumed" || c.session === "title") stored.set("conversation:ses_child", { agent: "general", conversation: "conv-old" })
-  const pendingWrites = []
+  const pendingWrites: (() => void)[] = []
   const store = {
-    get: async (key) => stored.get(key),
-    set: (key, value) => {
+    get: async (key: string) => stored.get(key),
+    set: (key: string, value: unknown) => {
       if (c.session === "fresh, storage fails") return Promise.reject(new Error("storage is read-only"))
-      if (c.session === "fresh, storage slow") return new Promise((resolve) => pendingWrites.push(() => { stored.set(key, value); resolve() }))
-      stored.set(key, value)
+      if (c.session === "fresh, storage slow") return new Promise<void>((resolve) => pendingWrites.push(() => { stored.set(key, value as SavedConversation); resolve() }))
+      stored.set(key, value as SavedConversation)
       return Promise.resolve()
     },
   }
   const { hooks } = await setup(bridge, { storage: store })
-  const sdk = { model: { providerID: "antigravity", id: "gemini-4-neon" } }
+  const sdk: SdkEvent = { model: { providerID: "antigravity", id: "gemini-4-neon" } }
   await hooks["aisdk.sdk"](sdk)
 
   const external = new AbortController()
-  const proc = { started: 0, closed: false, abortedWhileRunning: false, deliveredAfterInterrupt: false }
+  const proc: ProcessState = { started: 0, closed: false, abortedWhileRunning: false, deliveredAfterInterrupt: false }
   let quotaClears = 0
-  agy.run = (args, directory, signal, { onLine, input }) => {
+  agy.run = (args, directory, signal, options) => {
+    const { onLine, input } = options!
     signal.throwIfAborted()
     proc.started++
     proc.args = args
     proc.input = input
     return new Promise((resolve, reject) => {
-      let failure
+      let failure: Error | undefined
       const abort = () => {
         failure ??= new Error("The operation was aborted")
         proc.abortedWhileRunning = true
-        queueMicrotask(() => proc.close(null, ""))
+        queueMicrotask(() => proc.close!(null, ""))
       }
       signal.addEventListener("abort", abort, { once: true })
       proc.line = (line) => {
         if (failure || proc.closed) return
-        onLine(line)
+        onLine!(line)
       }
       proc.spawnFails = () => {
         failure ??= Object.assign(new Error("spawn agy ENOENT"), { code: "ENOENT" })
-        proc.close(-2, "")
+        proc.close!(-2, "")
       }
       proc.close = (code, stderr) => {
         if (proc.closed) return
@@ -131,17 +161,17 @@ async function runCase({ bridge, agy, model }, c) {
       }
     })
   }
-  const unhandled = []
-  const onUnhandled = (reason) => unhandled.push(String(reason?.message ?? reason))
+  const unhandled: string[] = []
+  const onUnhandled = (reason: unknown) => unhandled.push(String((reason as { message?: unknown })?.message ?? reason))
   process.on("unhandledRejection", onUnhandled)
   process.on("uncaughtException", onUnhandled)
 
-  const outcome = { parts: [], ended: undefined, cancel: undefined, quotaClears: 0, delivered: [] }
+  const outcome: Outcome = { parts: [], ended: undefined, cancel: undefined, quotaClears: 0, delivered: [] }
   try {
     if (c.interrupt[0] === "abort before start") external.abort()
-    let stream
+    let stream: ReadableStream<Part> | undefined
     try {
-      ;({ stream } = await sdk.sdk.languageModel("gemini-4-neon").doStream({
+      ;({ stream } = await sdk.sdk!.languageModel("gemini-4-neon").doStream({
         prompt: HISTORY,
         headers: {
           [model.AGENT_HEADER]: "general",
@@ -152,7 +182,7 @@ async function runCase({ bridge, agy, model }, c) {
         abortSignal: external.signal,
       }))
     } catch (error) {
-      outcome.ended = `doStream rejected: ${error.message}`
+      outcome.ended = `doStream rejected: ${(error as Error).message}`
     }
     if (stream) {
       const reader = stream.getReader()
@@ -164,7 +194,7 @@ async function runCase({ bridge, agy, model }, c) {
             outcome.parts.push(value)
           }
         } catch (error) {
-          outcome.ended = `errored: ${error.message}`
+          outcome.ended = `errored: ${(error as Error).message}`
         }
       })()
       await settle()
@@ -178,16 +208,16 @@ async function runCase({ bridge, agy, model }, c) {
         if (c.interrupt[1] === index && c.interrupt[0] === "cancel") { cancel(); interrupted = true; await settle() }
         if (c.interrupt[1] === index && c.interrupt[0] === "abort") { outcome.abortedAt = outcome.parts.length; external.abort(); interrupted = true; await settle() }
         if (proc.started === 0) break
-        if (event === "spawn fails") proc.spawnFails()
+        if (event === "spawn fails") proc.spawnFails!()
         else if (event.startsWith("exit")) {
           const [code, stderr] = EXIT[event]
           if (!proc.closed) outcome.exitedCleanly = code === 0 && !interrupted
-          proc.close(code, stderr)
+          proc.close!(code, stderr)
           if (c.interrupt[0] === "race") { cancel(); interrupted = true }
         } else {
           const line = event.startsWith("result ") ? RESULT[event.slice(7)] : LINES[event]
           if (!interrupted) outcome.delivered.push(event)
-          proc.line(line)
+          proc.line!(line!)
         }
         await settle()
       }
@@ -201,15 +231,16 @@ async function runCase({ bridge, agy, model }, c) {
     process.off("unhandledRejection", onUnhandled)
     process.off("uncaughtException", onUnhandled)
   }
-  outcome.unhandled = unhandled
-  outcome.stored = stored.get("conversation:ses_child")?.conversation
-  outcome.proc = proc
-  return outcome
+  const complete = outcome as Outcome & { unhandled: string[]; stored?: string; proc: ProcessState }
+  complete.unhandled = unhandled
+  complete.stored = stored.get("conversation:ses_child")?.conversation
+  complete.proc = proc
+  return complete
 }
 
-function verify(c, o) {
-  const problems = []
-  const must = (ok, message) => { if (!ok) problems.push(message) }
+function verify(c: Script, o: Awaited<ReturnType<typeof runCase>>) {
+  const problems: string[] = []
+  const must = (ok: boolean | undefined, message: string) => { if (!ok) problems.push(message) }
   const kind = c.interrupt[0]
   must(o.unhandled.length === 0, `unhandled: ${[...new Set(o.unhandled)].join("; ")}`)
   if (kind === "abort before start") {
@@ -225,11 +256,11 @@ function verify(c, o) {
   }
   must(o.ended === "done", `the stream ${o.ended ?? "never ended"}`)
   must(!o.closedBeforeStorage, "the stream ended before the conversation was saved")
-  try { checkShape(o.parts) } catch (error) { problems.push(`malformed stream: ${error.message}`) }
-  const finishes = o.parts.filter(({ type }) => type === "finish")
-  const errors = o.parts.filter(({ type }) => type === "error")
+  try { checkShape(o.parts) } catch (error) { problems.push(`malformed stream: ${(error as Error).message}`) }
+  const finishes = o.parts.filter((part): part is Extract<Part, { type: "finish" }> => part.type === "finish")
+  const errors = o.parts.filter((part): part is Extract<Part, { type: "error" }> => part.type === "error")
   if (kind === "abort") {
-    must(errors.length === 0 || o.parts.indexOf(errors[0]) < o.abortedAt, "reported the interruption as a failure")
+    must(errors.length === 0 || o.parts.indexOf(errors[0]) < o.abortedAt!, "reported the interruption as a failure")
     must(finishes.length === 0 || o.exitedCleanly, "finished a turn that was interrupted before agy exited")
   } else {
     const succeeded = c.end === "ok" && c.exit === "exit 0"
@@ -238,30 +269,30 @@ function verify(c, o) {
       must(finishes[0]?.usage?.inputTokens?.total === 3 && finishes[0]?.usage?.outputTokens?.total === 2, "finish lost agy's token usage")
     } else {
       must(finishes.length === 0 && errors.length === 1, `expected one error and no finish, got ${finishes.length} finish and ${errors.length} error`)
-      const message = errors[0]?.error?.message ?? ""
-      const cause = {
+      const message = (errors[0]?.error as Error | undefined)?.message ?? ""
+      const cause = ({
         blank: [/without a response/i],
         "denied after reply": [/read_file/, /I read \.env/],
         "denied silently": [/run_command/, /write_file/],
         error: [/model overloaded/],
         quota: [/RESOURCE_EXHAUSTED/],
         "no status": [/status/i],
-      }[c.end] ?? (c.exit === "spawn fails" ? [/ENOENT/] : c.exit === "exit 1 with stderr" ? [/boom on stderr/] : c.exit === "exit 7 silently" ? [/7/] : [/without a result/i])
+      } as Partial<Record<string, RegExp[]>>)[c.end] ?? (c.exit === "spawn fails" ? [/ENOENT/] : c.exit === "exit 1 with stderr" ? [/boom on stderr/] : c.exit === "exit 7 silently" ? [/7/] : [/without a result/i])
       for (const pattern of cause) must(pattern.test(message), `error "${message}" does not say ${pattern}`)
     }
-    const text = o.parts.filter(({ type }) => type === "text-delta").map(({ delta }) => delta).join("")
+    const text = o.parts.filter((part): part is Extract<Part, { type: "text-delta" }> => part.type === "text-delta").map(({ delta }) => delta).join("")
     const streamed = expectedText(o.delivered)
     const want = streamed || (c.end === "ok" ? "Alpha" : "")
     must(text === want, `text "${text}", expected "${want}"`)
     const rows = o.delivered.filter((name) => name === "tool done" || name === "tool error")
-    const calls = o.parts.filter(({ type }) => type === "tool-call").map(({ toolName }) => toolName)
+    const calls = o.parts.filter((part): part is Extract<Part, { type: "tool-call" }> => part.type === "tool-call").map(({ toolName }) => toolName)
     must(JSON.stringify(calls) === JSON.stringify(rows.map((name) => (name === "tool done" ? "read_file" : "run_command"))), `tool rows ${calls}`)
-    const errorsFlagged = o.parts.filter(({ type, isError }) => type === "tool-result" && isError).length
+    const errorsFlagged = o.parts.filter(({ type, isError }: Part & { isError?: boolean }) => type === "tool-result" && isError).length
     must(errorsFlagged === rows.filter((name) => name === "tool error").length, "a tool row's error flag is wrong")
   }
   const args = o.proc.args ?? []
   const resumes = args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : undefined
-  const content = o.proc.input ? JSON.parse(o.proc.input).message.content : ""
+  const content = o.proc.input ? (JSON.parse(o.proc.input) as { message: { content: string } }).message.content : ""
   if (c.session === "resumed") {
     must(resumes === "conv-old", `resumed ${resumes}`)
     must(content === "Delegated task:\nLATEST", "a resumed turn resent earlier turns")
@@ -296,10 +327,10 @@ export default {
         bad.add({
           case: { agy: c.events, interrupt: c.interrupt.join(" at "), session: c.session },
           expected: "see problems",
-          actual: { problems, parts: outcome.parts.map(({ type, error }) => (error ? `error: ${error.message}` : type)), ended: outcome.ended, cancel: outcome.cancel },
+          actual: { problems, parts: outcome.parts.map(({ type, error }: Part & { error?: unknown }) => (error ? `error: ${(error as Error).message}` : type)), ended: outcome.ended, cancel: outcome.cancel },
         }, kind)
       }
     }
     return { cases, failures: bad.list, failed: bad.total, kinds: bad.kinds }
   },
-}
+} satisfies PromiseCheck

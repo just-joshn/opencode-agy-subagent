@@ -3,9 +3,10 @@ import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import type { PromiseCheck, Summary } from "./lib/plugin.mts"
 
 process.removeAllListeners("warning").on("warning", (warning) => {
-  if (warning.code !== "MODULE_TYPELESS_PACKAGE_JSON" && warning.name !== "PromiseRejectionHandledWarning") console.warn(warning)
+  if ((warning as NodeJS.ErrnoException).code !== "MODULE_TYPELESS_PACKAGE_JSON" && warning.name !== "PromiseRejectionHandledWarning") console.warn(warning)
 })
 
 const ORDER = ["hooks", "routing", "quota", "stream", "agy-call", "secret-files", "search", "release"]
@@ -19,10 +20,10 @@ const unknown = positionals.filter((id) => !ORDER.includes(id))
 if (unknown.length) throw new Error(`Unknown promise ${unknown.join(", ")}. Choose from ${ORDER.join(", ")}.`)
 const selected = positionals.length ? ORDER.filter((id) => positionals.includes(id)) : ORDER
 
-const show = (value) => (typeof value === "string" ? value : JSON.stringify(value))
-const results = {}
+const show = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value))
+const results: Record<string, Summary> = {}
 for (const id of selected) {
-  const { default: promise } = await import(`./promises/${id}.mjs`)
+  const { default: promise }: { default: PromiseCheck } = await import(`./promises/${id}.mts`)
   const started = performance.now()
   const { cases, failures, failed = failures.length, kinds = {} } = await promise.check(code)
   const seconds = ((performance.now() - started) / 1000).toFixed(1)

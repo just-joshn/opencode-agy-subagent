@@ -5,6 +5,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { isDeepStrictEqual, promisify } from "node:util"
+import type { PromiseCheck } from "../lib/plugin.mts"
+
+type ReleaseResult = { error?: string; notes?: string; tarball?: string; invalidOutput?: string; processError?: string }
 
 const run = promisify(execFile)
 const BASE = "1.2.3"
@@ -20,7 +23,7 @@ const REFS = ["refs/heads/main", "refs/heads/release/test", "refs/tags/main"]
 const EVENTS = ["push", "workflow_dispatch", "pull_request"]
 const REQUESTS = ["", "true", "false", "TRUE"]
 
-function* tuples(alphabet, size) {
+function* tuples(alphabet: readonly string[], size: number): Generator<string[]> {
   if (!size) {
     yield []
     return
@@ -42,13 +45,13 @@ function versions() {
   return inputs
 }
 
-const digits = (text) => text.length > 0 && [...text].every((char) => char >= "0" && char <= "9")
-const natural = (text) => digits(text) && (text.length === 1 || text[0] !== "0")
-const letter = (char) => Boolean(char) && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".includes(char)
-const identifiers = (text) => text.split(".").every((id) =>
+const digits = (text: string) => text.length > 0 && [...text].every((char) => char >= "0" && char <= "9")
+const natural = (text: string) => digits(text) && (text.length === 1 || text[0] !== "0")
+const letter = (char: string) => Boolean(char) && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".includes(char)
+const identifiers = (text: string) => text.split(".").every((id) =>
   id.length && [...id].every((char) => letter(char) || digits(char) || char === "-"))
 
-function versionOracle(version) {
+function versionOracle(version: string) {
   const [numberAndPre, metadata, ...extra] = version.split("+")
   const dash = numberAndPre.indexOf("-")
   const parts = (dash < 0 ? numberAndPre : numberAndPre.slice(0, dash)).split(".")
@@ -61,7 +64,7 @@ function versionOracle(version) {
   if (metadata !== undefined) return { error: "npm removes build metadata." }
   const channel = pre?.split(".")[0]
   const lower = channel?.toLowerCase()
-  const reserved = ["latest", "x", "vx"].includes(lower) || (lower?.startsWith("v") && digits(lower.slice(1)))
+  const reserved = ["latest", "x", "vx"].includes(lower!) || (lower?.startsWith("v") && digits(lower.slice(1)))
   return {
     build: true, publish: false, version, tag: `v${version}`,
     prerelease: channel !== undefined,
@@ -70,7 +73,7 @@ function versionOracle(version) {
 }
 
 function changelogs() {
-  const inputs = new Set()
+  const inputs = new Set<string>()
   for (const length of [0, 1, 2, 3]) {
     for (const lines of tuples(LINES, length)) inputs.add(lines.join("\n"))
   }
@@ -81,12 +84,12 @@ function changelogs() {
   return inputs
 }
 
-const trimHorizontal = (text) => text.replace(/^[ \t]+|[ \t]+$/g, "")
+const trimHorizontal = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "")
 
-function notesOracle(markdown) {
-  const sections = []
-  let active
-  let fence
+function notesOracle(markdown: string) {
+  const sections: string[][] = []
+  let active: string[] | undefined
+  let fence: { marker: "`" | "~"; count: number } | undefined
   for (const line of markdown.split(/\r?\n/)) {
     const text = line.trimStart()
     const prefix = line.slice(0, line.length - text.length)
@@ -114,13 +117,13 @@ function notesOracle(markdown) {
     : { error: "exactly one nonempty section" }
 }
 
-function gitRevisions(cwd, env) {
-  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+function gitRevisions(cwd: string, env: NodeJS.ProcessEnv) {
+  const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
     "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd, env, encoding: "utf8" }).trim()
   git("init", "-q", "--object-format=sha1")
   git("commit", "-qm", "No manifest", "--allow-empty")
   const missing = git("rev-parse", "HEAD")
-  const commit = (version) => {
+  const commit = (version: string) => {
     writeFileSync(join(cwd, "package.json"), JSON.stringify({ version }))
     git("add", "package.json")
     git("commit", "-qm", version)
@@ -133,7 +136,7 @@ function gitRevisions(cwd, env) {
   }
 }
 
-function decisionOracle(ref, event, requested, beforeKind) {
+function decisionOracle(ref: string, event: string, requested: string, beforeKind: string) {
   const push = ref === REFS[0] && event === "push"
   if (push && ["short", "nonHex"].includes(beforeKind)) return { error: "Expected a commit SHA" }
   const dispatch = ref === REFS[0] && event === "workflow_dispatch" && requested === "true"
@@ -141,7 +144,7 @@ function decisionOracle(ref, event, requested, beforeKind) {
   return { ...versionOracle(BASE), build: !unchanged, publish: dispatch || (push && !unchanged) }
 }
 
-async function cli(planner, mode, cwd, env) {
+async function cli(planner: string, mode: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<ReleaseResult> {
   try {
     const { stdout } = await run(process.execPath, [planner, ...mode], { cwd, env, timeout: 10_000 })
     try {
@@ -150,12 +153,13 @@ async function cli(planner, mode, cwd, env) {
       return { invalidOutput: stdout }
     }
   } catch (error) {
-    const diagnostic = error.stderr?.split("\n").find((line) => line.startsWith("Error: "))
-    return diagnostic ? { error: diagnostic.slice(7) } : { processError: String(error.message) }
+    const failure = error as Error & { stderr?: string }
+    const diagnostic = failure.stderr?.split("\n").find((line) => line.startsWith("Error: "))
+    return diagnostic ? { error: diagnostic.slice(7) } : { processError: String(failure.message) }
   }
 }
 
-function matches(expected, actual) {
+function matches(expected: { error?: string }, actual: ReleaseResult) {
   return expected.error ? Boolean(actual?.error?.includes(expected.error)) : isDeepStrictEqual(expected, actual)
 }
 
@@ -167,16 +171,18 @@ export default {
   async check(code) {
     const planner = join(code, "scripts/release.mts")
     const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")))
-    const env = { ...gitEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GITHUB_OUTPUT: "",
+    const env: NodeJS.ProcessEnv = { ...gitEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GITHUB_OUTPUT: "",
       GITHUB_REF: "", GITHUB_EVENT_NAME: "", BEFORE: "", RELEASE_REQUESTED: "", NODE_OPTIONS: "" }
     const root = mkdtempSync(join(tmpdir(), "verify-release-"))
     let cases = 0
-    const failures = []
+    const failures: { case: unknown; expected: unknown; actual: unknown }[] = []
     let failed = 0
     try {
       const revisions = gitRevisions(root, env)
       writeFileSync(join(root, "npm"), "#!/bin/sh\n: > \"$5/fixture.tgz\" || exit\nprintf '%s\\n' '[{\"filename\":\"fixture.tgz\",\"version\":\"1.2.3\"}]'\n", { mode: 0o700 })
-      const groups = [
+      type Expectation = { error?: string; notes?: string } & (ReturnType<typeof versionOracle> | ReturnType<typeof notesOracle> | ReturnType<typeof decisionOracle>)
+      type Fixture = { version: string; markdown: string; expected: Expectation; case: object; overrides?: NodeJS.ProcessEnv }
+      const groups: Fixture[][] = [
         Array.from(versions(), (version) => ({
           version, markdown: `## ${version}\nnotes`, expected: versionOracle(version), case: { version },
         })),
@@ -191,7 +197,7 @@ export default {
           }))))),
       ]
       for (const fixtures of groups) {
-        const findings = []
+        const findings: { index: number; case: object; expected: Expectation; actual: ReleaseResult }[] = []
         let cursor = 0
         await Promise.all(Array.from({ length: 8 }, async () => {
           while (cursor < fixtures.length) {
@@ -228,4 +234,4 @@ export default {
       rmSync(root, { recursive: true, force: true })
     }
   },
-}
+} satisfies PromiseCheck

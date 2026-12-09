@@ -4,16 +4,16 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { failures } from "../lib/plugin.mjs"
+import { failures, type PromiseCheck } from "../lib/plugin.mts"
 
 const DIRECTORIES = ["", "pkg/", ".config/", "deep/a/b/", "ignored/", "a b/", "ünï/", ".env.d/", "node_modules/", "pkg/node_modules/", ".git/"]
 const NAMES = [".env", ".env.local", ".env.example", ".env.example.local", ".env.", ".envrc", "env", "x.env", ".env.local.bak", ".env (copy)"]
 const KINDS = ["file", "link to workspace file", "link outside workspace"]
-const isSecret = (path) => {
-  const name = path.split("/").at(-1)
+const isSecret = (path: string) => {
+  const name = path.split("/").at(-1)!
   return name === ".env" || (name.startsWith(".env.") && name !== ".env.example")
 }
-const exempt = (path) => path.split("/").some((part) => part === "node_modules" || part === ".git")
+const exempt = (path: string) => path.split("/").some((part) => part === "node_modules" || part === ".git")
 
 function tree() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "verify-secrets-")))
@@ -54,7 +54,7 @@ export default {
   harm: "A .env path missing from the deny list lets Antigravity read the user's secrets and send them to a model.",
   covers: [".opencode/plugins/antigravity-subagents/run-agy.mts: secretFiles"],
   async check(code) {
-    const { secretFiles } = await import(pathToFileURL(join(code, ".opencode/plugins/antigravity-subagents/run-agy.mts")))
+    const { secretFiles }: typeof import("../../../../plugins/antigravity-subagents/run-agy.mts") = await import(pathToFileURL(join(code, ".opencode/plugins/antigravity-subagents/run-agy.mts")).href)
     const bad = failures()
     let cases = 0
     const { root, workspace, paths } = tree()
@@ -89,4 +89,4 @@ export default {
     }
     return { cases, failures: bad.list, failed: bad.total, kinds: bad.kinds }
   },
-}
+} satisfies PromiseCheck

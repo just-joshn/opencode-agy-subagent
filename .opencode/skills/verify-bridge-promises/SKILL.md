@@ -7,20 +7,20 @@ description: Check every case, within stated bounds, of each promise the Antigra
 
 JavaScript has no verifier that runs on this code, so each promise is checked by exhaustive bounded enumeration against the real modules. Every combination of inputs, event orders, and interruption points inside the stated bound runs through the real code, and an oracle written from the README and CHANGELOG judges the result. A pass covers the bound and the assumptions below, not every possible input.
 
-The plugin runs unmodified. A module hook in `scripts/lib/plugin.mjs` replaces only the `runAgy` and `secretFiles` exports that `index.ts` and `language-model.mts` import, so agy's output, exit, and timing are scripted. The checks refuse to run if the hook did not apply, so they never start the real `agy`. The `.env` and search checks run the real `rg` on generated temporary workspaces. The release check runs `scripts/release.mts` as a subprocess.
+The plugin runs unmodified. A module hook in `scripts/lib/plugin.mts` replaces only the `runAgy` and `secretFiles` exports that `index.ts` and `language-model.mts` import, so agy's output, exit, and timing are scripted. The checks refuse to run if the hook did not apply, so they never start the real `agy`. The `.env` and search checks run the real `rg` on generated temporary workspaces. The release check runs `scripts/release.mts` as a subprocess.
 
 ## Run
 
 From the repository root, with Node.js 26, ripgrep, and Git:
 
 ```sh
-node .opencode/skills/verify-bridge-promises/scripts/check.mjs            # all promises, about 50 s
-node .opencode/skills/verify-bridge-promises/scripts/check.mjs stream     # one or more promise ids
-node .opencode/skills/verify-bridge-promises/scripts/check.mjs --code /abs/copy   # a different checkout
-node .opencode/skills/verify-bridge-promises/scripts/mutate.mjs [promise ...]     # prove each check still fails on broken code, about 3 min
+node .opencode/skills/verify-bridge-promises/scripts/check.mts            # all promises, about 50 s
+node .opencode/skills/verify-bridge-promises/scripts/check.mts stream     # one or more promise ids
+node .opencode/skills/verify-bridge-promises/scripts/check.mts --code /abs/copy   # a different checkout
+node .opencode/skills/verify-bridge-promises/scripts/mutate.mts [promise ...]     # prove each check still fails on broken code, about 3 min
 ```
 
-`check.mjs` prints one line per promise with its case count, then the count of each failure kind and up to two examples per kind. It exits 1 on any failure.
+`check.mts` prints one line per promise with its case count, then the count of each failure kind and up to two examples per kind. It exits 1 on any failure.
 
 ## Promises, coverage, and bounds
 
@@ -35,12 +35,12 @@ Sync commit: `9c52346`. At this commit, the checks were confirmed to describe th
 | `agy-call` | agy always starts as the agent's profile, with `--sandbox`, `--mode=accept-edits`, workspace-only settings, and a deny rule for every secret file. It gets the requested model and effort or the agent defaults, and the prompt goes unchanged on stdin, never in argv. | `run-agy.mts`: `agyCall`, `AGENTS`, `MODELS` | 42,874 cases. Every agent × listed model × effort × conversation × subset of 7 tricky secret paths, and every prompt of up to 3 of 11 characters plus flag-like and 2 MB prompts. |
 | `secret-files` | Every workspace path that reaches a `.env` or `.env.*` file other than `.env.example` is denied, or the turn fails. `node_modules` and `.git` may be skipped. | `run-agy.mts`: `secretFiles` | 611 paths. 10 names × 11 directories, as files, symlinks into and out of the workspace, and through symlinked directories, plus an unreadable directory. |
 | `search` | `search_workspace` accepts exactly one single-line query of 1 to 256 characters. It returns at most 100 lines, flagged when cut, only from visible, non-ignored, non-symlinked workspace files, and changes nothing. | `.agents/plugins/local-search/search-mcp.mts` | 841 cases. Every query of up to 3 of 9 characters, the length boundaries, 7 argument shapes, 12 file placements, and 99, 100, 101, or 64 KiB of matches. |
-| `release` | Versions are SemVer without build metadata. Notes come from the one matching `##` section, skipping headings inside code fences. Only a changed main push or an explicit main dispatch publishes. | `scripts/release.mts` | 1,967 cases. See the bounds comment at the top of `scripts/promises/release.mjs`. |
+| `release` | Versions are SemVer without build metadata. Notes come from the one matching `##` section, skipping headings inside code fences. Only a changed main push or an explicit main dispatch publishes. | `scripts/release.mts` | 1,967 cases. See the bounds comment at the top of `scripts/promises/release.mts`. |
 
 Assumptions:
 
 - agy prints at most one `result` line, and it is its last line.
-- `runAgy` delivers stdout lines until abort or exit. It rejects on a nonzero exit, a spawn error, or an abort, and stops delivering lines once aborted. The fake in `scripts/promises/stream.mjs` encodes this contract. `test/install.test.mjs` and the `verify-opencode-agy-subagent` skill cover the real process.
+- `runAgy` delivers stdout lines until abort or exit. It rejects on a nonzero exit, a spawn error, or an abort, and stops delivering lines once aborted. The fake in `scripts/promises/stream.mts` encodes this contract. `test/install.test.mts` and the `verify-opencode-agy-subagent` skill cover the real process.
 - The OpenCode `ctx` and hook event shapes match how `index.ts` uses them. Events are separated by full microtask drains, except the `race` case.
 - `BEFORE` is GitHub's push `before` SHA (lowercase hex or zeros), and changelog lines end in LF or CRLF.
 
@@ -48,7 +48,7 @@ Not covered: process-tree cleanup in `runAgy` and `stopPosixTree`, Windows, how 
 
 ## Known findings at the sync commit
 
-On `9c52346`, `check.mjs` prints exactly these failure kinds, with 3,482 failing `stream` cases and 200 failing `secret-files` cases. Treat any other kind as new.
+On `9c52346`, `check.mts` prints exactly these failure kinds, with 3,482 failing `stream` cases and 200 failing `secret-files` cases. Treat any other kind as new.
 
 ```text
 stream        cancel rejected: Invalid state: Controller is already closed
@@ -68,11 +68,11 @@ secret-files  a secret reached as a symlink outside the workspace is not denied
 
 1. Run `git diff 9c52346 -- <covered files>` to see what changed since the sync commit.
 2. Read the failing kind and its example case. Each case is stated in the code's terms: agy lines, session mode, and interruption point. Replay it by running that promise alone.
-3. Decide which side is wrong. If the change breaks a promise in the README or CHANGELOG, it is a real bug, so report the counterexample and do not touch the oracle. If the change is intended and the docs were updated with it, update the oracle in `scripts/promises/<id>.mjs` from the new docs, not from the new code. If the fixture models OpenCode, agy, or the filesystem wrongly, fix the fixture and say which assumption changed.
+3. Decide which side is wrong. If the change breaks a promise in the README or CHANGELOG, it is a real bug, so report the counterexample and do not touch the oracle. If the change is intended and the docs were updated with it, update the oracle in `scripts/promises/<id>.mts` from the new docs, not from the new code. If the fixture models OpenCode, agy, or the filesystem wrongly, fix the fixture and say which assumption changed.
 4. Never widen an oracle until the failure disappears. If a known finding was fixed, delete its entry above.
 
 ## Updating the verification
 
-- For a new guard or behavior, add the cases to the matching promise, or add a promise module and its id to `ORDER` in `scripts/check.mjs`. Add at least one mutant to `scripts/mutants/*.mjs` that breaks the new guard.
-- Run `mutate.mjs`. Every mutant must print `CAUGHT`. `STALE` means its `find` text no longer occurs exactly once, so retarget it at the new code. `SURVIVED` means the check cannot see that break, so strengthen the check.
-- Move the sync commit only after `check.mjs` shows nothing beyond the known findings and `mutate.mjs` catches every mutant at the new commit. Then update the coverage table and the known findings.
+- For a new guard or behavior, add the cases to the matching promise, or add a promise module and its id to `ORDER` in `scripts/check.mts`. Add at least one mutant to `scripts/mutants/*.mts` that breaks the new guard.
+- Run `mutate.mts`. Every mutant must print `CAUGHT`. `STALE` means its `find` text no longer occurs exactly once, so retarget it at the new code. `SURVIVED` means the check cannot see that break, so strengthen the check.
+- Move the sync commit only after `check.mts` shows nothing beyond the known findings and `mutate.mts` catches every mutant at the new commit. Then update the coverage table and the known findings.

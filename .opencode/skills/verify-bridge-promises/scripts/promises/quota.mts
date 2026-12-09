@@ -1,5 +1,7 @@
 // Bound: every sequence of up to 5 events from EVENTS, two quota groups, from a clean plugin start.
-import { failures, load, setup } from "../lib/plugin.mjs"
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import type { QuotaBucket } from "../../../../plugins/antigravity-subagents/run-agy.mts"
+import { failures, load, setup, type PromiseCheck, type SdkEvent, type ToolInput } from "../lib/plugin.mts"
 
 const MINUTE = 60_000
 const START = Date.parse("2026-12-08T00:00:00Z")
@@ -15,16 +17,19 @@ const EVENTS = [
   "agy usage breaks or recovers",
 ]
 
-function* exactly(length) {
+type Group = keyof typeof GROUPS
+type Reading = { at: number; exhaustedUntil?: number }
+
+function* exactly(length: number): Generator<string[]> {
   if (length === 0) return yield []
   for (const rest of exactly(length - 1)) for (const event of EVENTS) yield [...rest, event]
 }
 
-function* sequences(limit) {
+function* sequences(limit: number) {
   for (let length = 0; length <= limit; length++) yield* exactly(length)
 }
 
-async function drain(stream) {
+async function drain(stream: ReadableStream<LanguageModelV3StreamPart>) {
   const parts = []
   for await (const part of stream) parts.push(part)
   return parts
@@ -47,7 +52,7 @@ export default {
         Date.now = () => now
         const world = { gemini: 0, claude: 0 }
         let usageDown = false
-        const readings = {}
+        const readings: Partial<Record<Group, Reading>> = {}
         const trace = []
         const { hooks } = await setup(bridge, {
           agents: Object.fromEntries(Object.values(GROUPS).map(({ agent, model: id }) => [agent, { model: { providerID: "antigravity", id, variant: "low" } }])),
@@ -56,17 +61,18 @@ export default {
         try {
           for (const [step, event] of sequence.entries()) {
             const [verb] = event.split(" ")
-            if (event.startsWith("wait")) now += { "1s": 1000, "59s": 59_000, "1h": 3_600_000 }[event.split(" ")[1]]
-            else if (event.endsWith("runs out for 1h")) world[verb] = now + 3_600_000
+            if (event.startsWith("wait")) now += { "1s": 1000, "59s": 59_000, "1h": 3_600_000 }[event.split(" ")[1] as "1s" | "59s" | "1h"]
+            else if (event.endsWith("runs out for 1h")) world[verb as Group] = now + 3_600_000
             else if (event === "agy usage breaks or recovers") usageDown = !usageDown
             else if (event === "gemini turn fails on quota") {
-              agy.run = async (args, directory, signal, { onLine }) => {
-                onLine(JSON.stringify({ event: "result", result: { status: "ERROR", error: "RESOURCE_EXHAUSTED: quota exceeded" } }))
+              agy.run = async (args, directory, signal, options) => {
+                const { onLine } = options!
+                onLine!(JSON.stringify({ event: "result", result: { status: "ERROR", error: "RESOURCE_EXHAUSTED: quota exceeded" } }))
                 throw Object.assign(new Error("agy exited with 1"), { stderr: "" })
               }
-              const sdk = { model: { providerID: "antigravity", id: "gemini-4-neon" } }
+              const sdk: SdkEvent = { model: { providerID: "antigravity", id: "gemini-4-neon" } }
               await hooks["aisdk.sdk"](sdk)
-              const { stream } = await sdk.sdk.languageModel("gemini-4-neon").doStream({
+              const { stream } = await sdk.sdk!.languageModel("gemini-4-neon").doStream({
                 prompt: [{ role: "user", content: [{ type: "text", text: "Work" }] }],
                 headers: { [model.AGENT_HEADER]: "general", [model.KIND_HEADER]: "primary" },
               })
@@ -74,7 +80,7 @@ export default {
               if (!parts.some(({ type }) => type === "error")) throw new Error(`step ${step}: the quota failure did not fail the turn`)
               delete readings.gemini
             } else {
-              const key = event.split(" ")[1]
+              const key = event.split(" ")[1] as Group
               const { agent } = GROUPS[key]
               const reading = readings[key]
               const may = reading === undefined
@@ -88,13 +94,13 @@ export default {
                 if (usageDown) throw new Error("agy exited with 1")
                 return {
                   stdout: JSON.stringify({ command: { data: { groups: Object.entries(world).map(([name, until]) => ({
-                    name: GROUPS[name].name,
-                    buckets: [{ name: "Five Hour Limit Remaining", remaining_fraction: now < until ? 0 : 0.6, reset_time: new Date(until || now + 5 * 3_600_000).toISOString() }],
+                    name: GROUPS[name as Group].name,
+                    buckets: [{ name: "Five Hour Limit Remaining", remaining_fraction: now < until ? 0 : 0.6, reset_time: new Date(until || now + 5 * 3_600_000).toISOString() } satisfies QuotaBucket],
                   })) } } }),
                   stderr: "",
                 }
               }
-              const call = { id: `call_${step}`, tool: "subagent", sessionID: "ses_parent", input: { agent, description: "d", prompt: "p" } }
+              const call: { id: string; tool: string; sessionID: string; input: ToolInput } = { id: `call_${step}`, tool: "subagent", sessionID: "ses_parent", input: { agent, description: "d", prompt: "p" } }
               await hooks["tool.execute.before"](call)
               const fellBack = call.input.model !== undefined
               trace.push({ event, fetched, fellBack })
@@ -105,13 +111,13 @@ export default {
                 const exhaustedUntil = !usageDown && now < world[key] ? world[key] : undefined
                 readings[key] = usageDown ? undefined : { at: now, exhaustedUntil }
                 if (fellBack !== (exhaustedUntil !== undefined)) throw new Error(`step ${step}: ${fellBack ? "fell back on a reading with quota left" : "ran on an exhausted quota"}`)
-              } else if (fellBack !== (reading.exhaustedUntil !== undefined)) {
+              } else if (fellBack !== (reading!.exhaustedUntil !== undefined)) {
                 throw new Error(`step ${step}: the decision disagrees with the reused reading`)
               }
             }
           }
         } catch (error) {
-          bad.add({ case: sequence, expected: "each call follows the reading rules", actual: { problem: error.message, trace } })
+          bad.add({ case: sequence, expected: "each call follows the reading rules", actual: { problem: (error as Error).message, trace } })
         }
       }
     } finally {
@@ -119,4 +125,4 @@ export default {
     }
     return { cases, failures: bad.list, failed: bad.total, kinds: bad.kinds }
   },
-}
+} satisfies PromiseCheck

@@ -1,5 +1,10 @@
 // Bound: every provider, session, kind, and agent header below; every TITLE; every assistant message of up to 3 PARTS; every agent set present or absent.
-import { failures, load, product, setup } from "../lib/plugin.mjs"
+import type { ProviderEditor } from "@opencode/plugin/promise/provider"
+import type { SessionRequestMessage } from "@opencode/plugin/promise/session"
+import { failures, load, product, setup, type PromiseCheck } from "../lib/plugin.mts"
+
+type Part = SessionRequestMessage["content"][number]
+type ProviderEntry = Parameters<ProviderEditor["add"]>[0]
 
 const AGENT_HEADERS = [undefined, "", "general", "explore", "build", "General", "general ", "constructor", "__proto__", "toString"]
 const SESSIONS = {
@@ -8,7 +13,7 @@ const SESSIONS = {
   "explore child": { id: "ses_child", agent: "explore", parentID: "ses_main" },
   "build child": { id: "ses_child", agent: "build", parentID: "ses_main" },
 }
-const TITLES = [
+const TITLES: [string | null, string | undefined][] = [
   ["say hi", "say hi"],
   ["<message>\n  Fix the login bug\nand add tests\n</message>", "Fix the login bug"],
   ["Context first\n<message>Rename the module</message>", "Rename the module"],
@@ -23,14 +28,16 @@ const PARTS = {
   "agy result": { type: "tool-result", id: "antigravity-conv-3", name: "read_file", result: { type: "json", value: "2 lines" }, providerExecuted: true },
   "opencode call": { type: "tool-call", id: "call_1", name: "bash", input: { command: "ls" } },
   "other provider-executed": { type: "tool-result", id: "srvtoolu_1", name: "web_search", result: { type: "json", value: "hits" }, providerExecuted: true },
-}
+} satisfies Record<string, Part>
 class Message {
-  constructor(fields) { Object.assign(this, fields) }
+  declare role: "user" | "assistant"
+  declare content: Part[]
+  constructor(fields: { role: Message["role"]; content: Part[] }) { Object.assign(this, fields) }
 }
 
-function* messages(limit) {
-  const names = Object.keys(PARTS)
-  const grow = function* (prefix) {
+function* messages(limit: number) {
+  const names = Object.keys(PARTS) as (keyof typeof PARTS)[]
+  const grow = function* (prefix: (keyof typeof PARTS)[]): Generator<(keyof typeof PARTS)[]> {
     if (prefix.length) yield prefix
     if (prefix.length < limit) for (const name of names) yield* grow([...prefix, name])
   }
@@ -46,9 +53,9 @@ export default {
     const { bridge, agy, model, real } = await load(code)
     const bad = failures()
     let cases = 0
-    const fail = (kind, c, expected, actual) => bad.add({ case: c, expected, actual }, kind)
+    const fail = (kind: string, c: unknown, expected: unknown, actual: unknown) => bad.add({ case: c, expected, actual }, kind)
 
-    for (const c of product({ provider: ["antigravity", "scripted"], session: Object.keys(SESSIONS), kind: ["primary", "title", "compaction"] })) {
+    for (const c of product({ provider: ["antigravity", "scripted"], session: Object.keys(SESSIONS) as (keyof typeof SESSIONS)[], kind: ["primary", "title", "compaction"] as const })) {
       cases++
       const { hooks } = await setup(bridge, { sessions: new Map([[SESSIONS[c.session].id, SESSIONS[c.session]]]) })
       const event = { sessionID: SESSIONS[c.session].id, kind: c.kind, model: { providerID: c.provider, id: "m" }, headers: {} }
@@ -63,9 +70,10 @@ export default {
     for (const agent of AGENT_HEADERS) {
       cases++
       let started = 0
-      agy.run = async (args, directory, signal, { onLine }) => {
+      agy.run = async (args, directory, signal, options) => {
+        const { onLine } = options!
         started++
-        onLine(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "ok" } }))
+        onLine!(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "ok" } }))
         return { stdout: "", stderr: "" }
       }
       agy.secrets = async () => { started++; return [] }
@@ -76,7 +84,7 @@ export default {
         const { stream } = await lm.doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }], headers: agent === undefined ? {} : { [model.AGENT_HEADER]: agent } })
         for await (const part of stream) outcome = part.type
       } catch (error) {
-        outcome = `refused: ${error.message}`
+        outcome = `refused: ${(error as Error).message}`
       }
       const refused = outcome?.startsWith("refused") && /General and Explore/.test(outcome)
       if (allowed ? outcome !== "finish" : !refused || started) fail(allowed ? "General or Explore was refused" : "another agent ran on Antigravity", { agent }, allowed ? "finish" : "refused before agy", { outcome, started })
@@ -85,7 +93,7 @@ export default {
     for (const provider of ["antigravity", "scripted"]) for (const [text, title] of TITLES) {
       cases++
       const { hooks } = await setup(bridge)
-      const event = { model: { providerID: provider, id: "m" }, messages: text === null ? [{ role: "system", content: "s" }] : [{ role: "user", content: [{ type: "text", text }] }], result: undefined }
+      const event = { model: { providerID: provider, id: "m" }, messages: text === null ? [{ role: "system", content: "s" }] : [{ role: "user", content: [{ type: "text", text }] }], result: undefined as string | undefined }
       await hooks["session.title"](event)
       const ok = provider !== "antigravity"
         ? event.result === undefined
@@ -93,7 +101,7 @@ export default {
       if (!ok) fail("title is wrong", { provider, text }, provider === "antigravity" ? title ?? "a nonempty one-line fallback" : "untouched", event.result)
     }
 
-    for (const hook of ["session.context", "session.compaction"]) for (const provider of ["antigravity", "scripted"]) for (const names of messages(3)) {
+    for (const hook of ["session.context", "session.compaction"] as const) for (const provider of ["antigravity", "scripted"]) for (const names of messages(3)) {
       cases++
       const { hooks } = await setup(bridge)
       const assistant = new Message({ role: "assistant", content: names.map((name) => ({ ...PARTS[name] })) })
@@ -111,7 +119,7 @@ export default {
         for (const [index, name] of names.entries()) {
           const part = afterAssistant.content?.[index]
           if (name.startsWith("agy")) {
-            const detail = name === "agy call" ? JSON.stringify(PARTS[name].input) : JSON.stringify(PARTS[name].result.value)
+            const detail = name === "agy call" ? JSON.stringify(PARTS[name].input) : JSON.stringify(PARTS[name as "agy result"].result.value)
             if (part?.type !== "text" || !part.text.includes("read_file") || !part.text.includes(detail)) problems.push(`${name} is not text naming the tool and its ${name === "agy call" ? "input" : "result"}`)
           } else if (JSON.stringify(part) !== JSON.stringify(PARTS[name])) problems.push(`changed ${name}`)
         }
@@ -123,17 +131,17 @@ export default {
     for (const provider of ["antigravity", "scripted"]) {
       cases++
       const { hooks } = await setup(bridge)
-      const event = { model: { providerID: provider, id: "m" }, decision: { retry: true, delay: 1000 } }
+      const event = { model: { providerID: provider, id: "m" }, decision: { retry: true as const, delay: 1000 } }
       await hooks["session.retry"](event)
       const want = provider === "antigravity" ? false : true
       if (event.decision?.retry !== want) fail("retry decision is wrong", { provider }, { retry: want }, event.decision)
     }
 
-    for (const present of [[], ["general"], ["explore"], ["general", "explore"], ["general", "explore", "build"]]) {
+    for (const present of [[], ["general"], ["explore"], ["general", "explore"], ["general", "explore", "build"]] as const) {
       cases++
       const { transforms } = await setup(bridge)
-      const agents = new Map(present.map((id) => [id, { id, model: { providerID: "scripted", id: "test" } }]))
-      transforms.agent({ get: (id) => agents.get(id), update: (id, fn) => fn(agents.get(id)) })
+      const agents = new Map<string, { id: string; model: { providerID: string; id: string; variant?: string } }>(present.map((id) => [id, { id, model: { providerID: "scripted", id: "test" } }]))
+      transforms.agent({ get: (id) => agents.get(id), update: (id, fn) => fn(agents.get(id)!) })
       const want = { general: "antigravity/gemini-4-neon#medium", explore: "antigravity/gemini-4-hydrogen#medium", build: "scripted/test#undefined" }
       const got = Object.fromEntries([...agents].map(([id, { model: m }]) => [id, `${m.providerID}/${m.id}#${m.variant}`]))
       const expected = Object.fromEntries(present.map((id) => [id, want[id]]))
@@ -142,8 +150,8 @@ export default {
 
     cases++
     const { transforms } = await setup(bridge)
-    const listed = {}
-    const provider = {}
+    const listed: Record<string, ProviderEntry["models"][number]> = {}
+    const provider: Partial<ProviderEntry["info"]> = {}
     transforms.provider({
       add: ({ info, models }) => {
         if (info.id === "antigravity") Object.assign(provider, info)
@@ -152,7 +160,7 @@ export default {
     })
     for (const [id, { efforts }] of Object.entries(real.MODELS)) {
       const m = listed[`antigravity/${id}`]
-      if (!m || m.capabilities?.tools !== false || JSON.stringify(m.variants?.map((v) => [v.id, v.settings.effort])) !== JSON.stringify(efforts.map((e) => [e, e]))) {
+      if (!m || m.capabilities?.tools !== false || JSON.stringify(m.variants?.map((v) => [v.id, v.settings!.effort])) !== JSON.stringify(efforts.map((e) => [e, e]))) {
         fail("a model is missing or misdescribed", id, { efforts }, m)
       }
     }
@@ -160,4 +168,4 @@ export default {
     agy.secrets = async () => []
     return { cases, failures: bad.list, failed: bad.total, kinds: bad.kinds }
   },
-}
+} satisfies PromiseCheck

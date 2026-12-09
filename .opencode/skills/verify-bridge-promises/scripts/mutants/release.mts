@@ -1,3 +1,5 @@
+import type { Mutant } from "../mutate.mts"
+
 export default [
   {
     promise: "release", file: "scripts/release.mts",
@@ -29,4 +31,4 @@ export default [
     replace: "publish: dispatch || versionPush,",
     why: "Publishes a main push even when the version is unchanged.",
   },
-]
+] satisfies Mutant[]

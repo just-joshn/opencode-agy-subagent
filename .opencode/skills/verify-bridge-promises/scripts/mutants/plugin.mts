@@ -1,3 +1,5 @@
+import type { Mutant } from "../mutate.mts"
+
 const INDEX = ".opencode/plugins/antigravity-subagents/index.ts"
 const MODEL = ".opencode/plugins/antigravity-subagents/language-model.mts"
 const RUN = ".opencode/plugins/antigravity-subagents/run-agy.mts"
@@ -38,4 +40,4 @@ export default [
   { promise: "search", file: SEARCH, find: "/[\\0\\r\\n]/.test(query)", replace: "/[\\0\\n]/.test(query)", why: "Accepts a query with a carriage return." },
   { promise: "search", file: SEARCH, find: "lines.slice(0, maxMatches)", replace: "lines", why: "Returns more than 100 matches." },
   { promise: "search", file: SEARCH, find: "truncated: truncated || lines.length > maxMatches", replace: "truncated", why: "Hides that matches were cut at 100." },
-]
+] satisfies Mutant[]
