@@ -14,7 +14,13 @@ const calls = join(scratch, "agy-calls.jsonl")
 mkdirSync(bin)
 writeFileSync(join(bin, "agy"), `#!/usr/bin/env node
 const fs = require("node:fs")
-fs.appendFileSync(process.env.VERIFY_AGY_CALLS, JSON.stringify({ args:process.argv.slice(2), cwd:process.cwd() }) + "\\n")
+const stdin = fs.readFileSync(0, "utf8")
+fs.appendFileSync(process.env.VERIFY_AGY_CALLS, JSON.stringify({ args:process.argv.slice(2), cwd:process.cwd(), stdin }) + "\\n")
+const big = Number(process.env.VERIFY_AGY_BIG || 0)
+for (let i = 0; i < big; i++) {
+  process.stdout.write(JSON.stringify({ event: "step_update", step_update: { conversation_id: "verify-big", step_index: i, state: "DONE",
+    step_type: "tool", tool_name: "read_file", tool_info: { parameters: {}, output: "x".repeat(1 << 20) } } }) + "\\n")
+}
 process.stdout.write(process.env.VERIFY_AGY_REPLY)
 process.exitCode = Number(process.env.VERIFY_AGY_EXIT || 0)
 `, { mode: 0o700 })
@@ -27,22 +33,22 @@ const conversations = { get: async (key) => stored.get(key), set: async (key, va
 const model = (id) => antigravityModel(id, { directory: work, conversations, quotaFailed: () => quotaFailures++ })
 const lines = (...events) => events.map((event) => (typeof event === "string" ? event : JSON.stringify(event))).join("\n") + "\n"
 const result = (fields) => ({ event: "result", result: { conversation_id: "verify-1", ...fields } })
+const success = lines(result({ status: "SUCCESS", response: "OK" }))
 
-const DEFAULTS = { general: ["gemini-4-neon", "medium"], explore: ["gemini-4-hydrogen", "medium"] }
-
-async function turn(agent, prompt, { session = "ses_fixture", kind = "primary", history = [] } = {}) {
-  const [id, effort] = DEFAULTS[agent]
-  const { stream } = await model(id).doStream({
+async function turn(agent, prompt, { session = "ses_fixture", kind = "primary", history = [], id, effort } = {}) {
+  const defaults = { general: ["gemini-4-neon", "medium"], explore: ["gemini-4-hydrogen", "medium"] }[agent]
+  const { stream } = await model(id ?? defaults[0]).doStream({
     prompt: [...history, { role: "user", content: [{ type: "text", text: prompt }] }],
     headers: { [SESSION_HEADER]: session, [KIND_HEADER]: kind, [AGENT_HEADER]: agent },
-    providerOptions: { antigravity: { effort } },
+    providerOptions: { antigravity: { effort: id === undefined ? defaults[1] : effort } },
   })
   const parts = []
   for await (const part of stream) parts.push(part)
   return parts
 }
 const invocations = () => readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-const arg = (args, flag) => args[args.indexOf(flag) + 1]
+const arg = (args, flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined
+const delivered = ({ stdin }) => JSON.parse(stdin.trim()).message.content
 
 process.env.VERIFY_AGY_REPLY = lines(
   "not json",
@@ -52,8 +58,7 @@ process.env.VERIFY_AGY_REPLY = lines(
   result({ status: "SUCCESS", response: "OK", usage: { input_tokens: 3, output_tokens: 1 } }),
 )
 const parts = await turn("general", "Reply OK")
-assert.deepEqual(parts.map(({ type }) => type),
-  ["stream-start", "tool-call", "tool-result", "text-start", "text-delta", "text-end", "finish"].filter((type) => type !== "stream-start"))
+assert.deepEqual(parts.map(({ type }) => type), ["tool-call", "tool-result", "text-start", "text-delta", "text-end", "finish"])
 assert.equal(parts.find(({ type }) => type === "tool-call").providerExecuted, true)
 assert.equal(parts.at(-1).usage.inputTokens.total, 3)
 assert.equal(stored.get("ses_fixture"), "verify-1")
@@ -69,27 +74,48 @@ const fresh = await turn("explore", "Next", {
   ],
 })
 assert.equal(fresh.at(-1).type, "finish")
-assert.equal(invocations().at(-1).args.at(-1), "--print=Delegated task:\nuser:\nFirst\n\nassistant:\nEarlier answer\n\nuser:\nNext")
+assert.equal(delivered(invocations().at(-1)), "Delegated task:\nuser:\nFirst\n\nassistant:\nEarlier answer\n\nuser:\nNext")
 console.log("PASS streamed text, provider-executed tool rows, usage, and conversation resume")
 
-for (const [index, prompt] of ["--version", "/agents"].entries()) {
-  await turn("explore", prompt, { session: `literal-${index}` })
-  const { args, cwd } = invocations().at(-1)
+writeFileSync(join(work, ".env"), "FIXTURE_SECRET=1\n")
+writeFileSync(join(work, ".env.example"), "FIXTURE_SECRET=\n")
+mkdirSync(join(work, "nested"), { recursive: true })
+writeFileSync(join(work, "nested/.env.local"), "FIXTURE_SECRET=2\n")
+const big = "x".repeat(1_200_000)
+for (const [index, prompt] of ["--version", "/agents", big].entries()) {
+  const done = await turn("explore", prompt, { session: `literal-${index}` })
+  assert.equal(done.at(-1).type, "finish", JSON.stringify(done.find(({ type }) => type === "error")))
+  const call = invocations().at(-1)
+  const { args, cwd } = call
   assert.equal(cwd, work)
   assert.equal(arg(args, "--model"), "gemini-4-hydrogen")
   assert.equal(arg(args, "--effort"), "medium")
   assert.equal(arg(args, "--agent"), "opencode-explore")
   assert.ok(args.includes("--sandbox") && args.includes("--disable-slash-commands") && args.includes("--mode=accept-edits"))
-  assert.equal(args.at(-1), `--print=Delegated task:\n${prompt}`)
-  assert.ok(!args.includes(prompt))
+  assert.equal(arg(args, "--input-format"), "stream-json")
+  assert.equal(delivered(call), `Delegated task:\n${prompt}`)
+  assert.ok(!args.some((value) => value.includes(prompt.slice(0, 64))))
+  const denied = JSON.parse(arg(args, "--settings")).permissions.deny
+  assert.ok(denied.includes("read_file(.env)") && denied.includes("read_file(nested/.env.local)"), denied.join(", "))
+  assert.ok(!denied.includes("read_file(.env.example)"))
 }
-console.log("PASS prompt delivery and pinned arguments at the agy process boundary")
+await turn("general", "Plan", { id: "gemini-pro-orchestrator" })
+assert.equal(arg(invocations().at(-1).args, "--model"), "gemini-pro-orchestrator")
+assert.equal(arg(invocations().at(-1).args, "--effort"), undefined)
+console.log("PASS prompt delivery, secret files, and model arguments at the agy process boundary")
+
+process.env.VERIFY_AGY_BIG = "17"
+assert.equal((await turn("general", "Read a lot")).at(-1).type, "finish")
+delete process.env.VERIFY_AGY_BIG
 
 for (const [reply, expected, exit] of [
   [lines("no JSON"), /agy exited without a result/],
   [lines(result({ status: "ERROR", error: "fixture failure" })), /Antigravity general: fixture failure/, 1],
   [lines(result({ status: "SUCCESS", response: " ", denied_actions: [{ action: "write_file" }] })), /denied write_file/],
+  [lines(result({ status: "SUCCESS", response: "I will read .env now.", denied_actions: [{ action: "read_file" }] })),
+    /denied read_file.*I will read \.env now\./s],
   [lines(result({ status: "ERROR", error: "You have exhausted your quota on this model." })), /exhausted your quota/, 1],
+  [success, /agy exited with 7/, 7],
   ["", /agy exited with 1/, 1],
 ]) {
   process.env.VERIFY_AGY_REPLY = reply
@@ -97,14 +123,40 @@ for (const [reply, expected, exit] of [
   const failed = await turn("general", "Fail", { session: "ses_failure" })
   const error = failed.find(({ type }) => type === "error")
   assert.match(error?.error.message ?? "", expected)
-  assert.ok(!failed.some(({ type }) => type === "finish"))
+  assert.ok(!failed.some(({ type }) => type === "finish"), `${expected} still finished`)
 }
 assert.equal(quotaFailures, 1, "Only the quota failure cleared the quota reading")
-await assert.rejects(
-  antigravityModel("gemini-4-carbon", { directory: work, conversations, quotaFailed() {} }).doStream({
-    prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
-    headers: { [AGENT_HEADER]: "build" },
-  }),
-  /run only for the General and Explore subagents/,
-)
-console.log("PASS nonzero exit, malformed, failed, denied, or empty replies, and other agents")
+for (const [id, agent, expected] of [
+  ["gemini-4-carbon", "build", /run only for the General and Explore subagents/],
+  ["gemini-4-carbon", undefined, /run only for the General and Explore subagents/],
+]) {
+  await assert.rejects(
+    antigravityModel(id, { directory: work, conversations, quotaFailed() {} }).doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+      headers: agent === undefined ? {} : { [AGENT_HEADER]: agent },
+    }),
+    expected,
+  )
+}
+console.log("PASS nonzero exit, large output, malformed, failed, denied, or empty replies, and other agents")
+
+const { default: bridge } = await import(pathToFileURL(join(plugin, "index.js")))
+const hooks = {}
+const noop = async () => {}
+await bridge.setup({
+  location: { directory: work },
+  storage: { get: noop, set: noop },
+  provider: { transform: noop },
+  aisdk: { hook: noop },
+  agent: {
+    transform: noop,
+    get: async () => ({ data: { model: { providerID: "antigravity", id: "gemini-4-neon-high" } } }),
+  },
+  session: { hook: noop, get: noop },
+  model: { default: noop },
+  tool: { hook: async (name, fn) => { hooks[name] = fn } },
+})
+const call = { tool: "subagent", id: "call-1", sessionID: "ses_parent", input: { agent: "general", description: "d", prompt: "p" } }
+await hooks["execute.before"](call)
+assert.deepEqual(call.input, { agent: "general", description: "d", prompt: "p" })
+console.log("PASS an unlisted Antigravity model leaves the call to OpenCode instead of crashing it")

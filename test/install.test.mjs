@@ -111,16 +111,18 @@ function delegateFromPrompt(chat) {
 const FAKE_AGY = `#!/usr/bin/env node
 const fs = require("node:fs")
 const args = process.argv.slice(2)
-fs.appendFileSync(process.env.FAKE_AGY_CALLS, JSON.stringify({ args, cwd: process.cwd(), tty: process.stdin.isTTY ?? false }) + "\\n")
+const stdin = args[0] === "usage" ? "" : fs.readFileSync(0, "utf8")
+fs.appendFileSync(process.env.FAKE_AGY_CALLS, JSON.stringify({ args, cwd: process.cwd(), stdin }) + "\\n")
 const agent = args[args.indexOf("--agent") + 1]
 const exhausted = fs.existsSync("quota-exhausted")
+const resets = (exhausted && fs.readFileSync("quota-exhausted", "utf8").trim()) || "2026-12-09T05:00:00Z"
 const emit = (event) => process.stdout.write(JSON.stringify(event) + "\\n")
 if (args[0] === "usage") {
   emit({ status: "SUCCESS", command: { name: "usage", data: { groups: [{
     name: "Gemini Models",
     buckets: [
       { name: "Weekly Limit Remaining", remaining_fraction: 0.5, reset_time: "2026-12-15T00:00:00Z" },
-      { name: "Five Hour Limit Remaining", remaining_fraction: exhausted ? 0 : 0.5, reset_time: "2026-12-09T05:00:00Z" },
+      { name: "Five Hour Limit Remaining", remaining_fraction: exhausted ? 0 : 0.5, reset_time: resets },
     ],
   }] } } })
   return
@@ -268,6 +270,7 @@ after(async () => {
 const calls = async () => (await readFile(agyCalls, "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
   .map((line) => JSON.parse(line)).filter(({ args }) => args[0] !== "usage")
 const arg = (args, flag) => args[args.indexOf(flag) + 1]
+const delivered = ({ stdin }) => JSON.parse(stdin).message.content
 const idle = async (sessionID) => !JSON.stringify(await api("/api/session/active")).includes(sessionID)
 const toolParts = (messages) => messages.flatMap((message) => (message.content ?? []).filter((part) => part.type === "tool"))
 const texts = (messages) => messages.filter(({ type }) => type === "assistant")
@@ -345,7 +348,6 @@ test("delegations run as native child sessions that resume their Antigravity con
 
   const [first] = await calls()
   assert.equal(first.cwd, project)
-  assert.equal(first.tty, false)
   assert.equal(arg(first.args, "--agent"), "opencode-explore")
   assert.equal(arg(first.args, "--model"), "gemini-4-hydrogen")
   assert.equal(arg(first.args, "--effort"), "high")
@@ -355,16 +357,17 @@ test("delegations run as native child sessions that resume their Antigravity con
   assert.deepEqual(JSON.parse(arg(first.args, "--settings")), {
     toolPermission: "proceed-in-sandbox",
     allowNonWorkspaceAccess: false,
-    permissions: { allow: ["mcp(local-search_search/search_workspace)"] },
+    permissions: { allow: ["mcp(local-search_search/search_workspace)"], deny: [] },
   })
-  assert.match(first.args.at(-1), /^--print=Delegated task:\n.*Find ROUTE_TARGET for explore$/s)
+  assert.equal(arg(first.args, "--input-format"), "stream-json")
+  assert.match(delivered(first), /^Delegated task:\n.*Find ROUTE_TARGET for explore$/s)
 
   const next = await delegate(`ROUTE_PROBE explore ${explore.child.id}`, explore.parent)
   assert.equal(next.child.id, explore.child.id)
   assert.deepEqual(next.errors, [])
   const resumed = (await calls()).at(-1)
   assert.equal(arg(resumed.args, "--conversation"), "opencode-explore-conversation")
-  assert.equal(resumed.args.at(-1), "--print=Delegated task:\nFind ROUTE_TARGET for explore")
+  assert.equal(delivered(resumed), "Delegated task:\nFind ROUTE_TARGET for explore")
 
   const general = await delegate("ROUTE_PROBE general")
   assert.equal(general.child.agent, "general")
@@ -381,7 +384,17 @@ test("other subagents keep OpenCode's native child sessions", async () => {
   assert.equal((await calls()).length, before)
   const offered = model.requests.at(-1).tools.find((entry) => entry.function.name === "subagent").function
   assert.match(offered.description, /- fixture-helper: Fixture subagent from another plugin/)
-  assert.match(offered.description, /- general: Runs in Antigravity CLI\./)
+  assert.match(offered.description, /- general: General-purpose agent for researching complex questions/)
+  assert.doesNotMatch(offered.description, /- (general|explore): [^\n]*Antigravity/)
+})
+
+test("a main session on General is refused before Antigravity runs, title included", async () => {
+  const before = (await calls()).length
+  const refused = await cli("run", "--archived", "--format", "json", "--agent", "general", "say hi").catch((error) => error)
+  assert.match(`${refused.stdout}${refused.stderr}`, /Antigravity models run only for the General and Explore subagents/)
+  assert.equal((await calls()).length, before)
+  const session = JSON.parse(refused.stdout.split("\n")[0]).sessionID
+  await until(async () => (await api(`/api/session/${session}`)).title === "say hi", "title from the message")
 })
 
 test("an agent other than General or Explore cannot run on an Antigravity model", async () => {
@@ -405,7 +418,7 @@ test("packaged boundary checks reject bad replies and pass prompts as text", asy
     env: { PATH: process.env.PATH, HOME: env.HOME },
     timeout: 60_000,
   })
-  assert.equal(stdout.match(/^PASS /gm)?.length, 3, stdout)
+  assert.equal(stdout.match(/^PASS /gm)?.length, 4, stdout)
 })
 
 test("a nonzero agy exit fails the child and stops its detached worker", async () => {
@@ -452,6 +465,27 @@ test("interrupting the child stops a detached worker whose agy parent already ex
   } finally {
     await rm(path.join(project, "lifecycle-mode"))
   }
+})
+
+test("a child that fell back stays in OpenCode, and honors a requested model, after quota returns", async () => {
+  const resets = Date.now() + 5000
+  await writeFile(path.join(project, "quota-exhausted"), new Date(resets).toISOString())
+  let child
+  try {
+    // A failed Antigravity turn clears the cached healthy quota reading.
+    assert.match((await delegate("ROUTE_PROBE general")).errors.join("\n"), /exhausted your quota/)
+    child = await delegate("ROUTE_PROBE general")
+    assert.match(child.output, /^Antigravity general was not used/)
+  } finally {
+    await rm(path.join(project, "quota-exhausted"))
+  }
+  await delay(resets - Date.now() + 100)
+  const before = (await calls()).length
+  const continued = await delegate(`ROUTE_PROBE general ${child.child.id} model=scripted/alt`, child.parent)
+  assert.doesNotMatch(continued.output, /Antigravity/)
+  assert.equal(`${continued.child.model.providerID}/${continued.child.model.id}`, "scripted/alt")
+  assert.deepEqual(continued.errors, [])
+  assert.equal((await calls()).length, before)
 })
 
 // Runs after the other Antigravity journeys: the plugin remembers an exhausted quota until it resets.
