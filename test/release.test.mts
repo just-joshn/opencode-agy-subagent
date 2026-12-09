@@ -4,15 +4,15 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
-import { test } from "node:test"
+import { type TestContext, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
 const planner = fileURLToPath(new URL("../scripts/release.mts", import.meta.url))
-const publisher = fileURLToPath(new URL("../scripts/publish-release.sh", import.meta.url))
+const publisher = fileURLToPath(new URL("../scripts/publish-release.mts", import.meta.url))
 const project = "just-joshn/opencode-agy-subagent"
 const revision = "a".repeat(40)
 
-function scratch(t) {
+function scratch(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "agy-release-"))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return directory
@@ -20,14 +20,14 @@ function scratch(t) {
 
 test("only a version change or explicit main dispatch can publish", (t) => {
   const cwd = scratch(t)
-  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
-  const plan = ({ ref = "main", event = "push", before = "", requested = "" } = {}) =>
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+  const plan = ({ ref = "main", event = "push", before = "", requested = "" } = {}): Record<string, unknown> =>
     JSON.parse(execFileSync(process.execPath, [planner, "plan"], {
       cwd,
       encoding: "utf8",
       env: { ...process.env, GITHUB_OUTPUT: "", GITHUB_REF: `refs/heads/${ref}`, GITHUB_EVENT_NAME: event, BEFORE: before, RELEASE_REQUESTED: requested },
     }))
-  const setVersion = (version) => {
+  const setVersion = (version: string) => {
     writeFileSync(join(cwd, "package.json"), JSON.stringify({ version }))
     writeFileSync(join(cwd, "CHANGELOG.md"), `# Changelog\n\n## ${version}\n\n- Release notes.\n`)
   }
@@ -108,7 +108,7 @@ test("release notes keep fenced code and end at the next real H2", (t) => {
   assert.equal(readFileSync(join(cwd, "out/release-notes.md"), "utf8"), `${notes}\n`)
 })
 
-function publicationFixture(t) {
+function publicationFixture(t: TestContext) {
   const cwd = scratch(t)
   const bin = join(cwd, "bin")
   const log = join(cwd, "calls.jsonl")
@@ -134,9 +134,9 @@ if (command === "curl") {
 }
 `
   for (const name of ["git", "gh", "curl", "npm"]) writeFileSync(join(bin, name), fake, { mode: 0o700 })
-  const invoke = (overrides = {}) => {
+  const invoke = (overrides: Record<string, string> = {}) => {
     writeFileSync(log, "")
-    const result = spawnSync("bash", [publisher, cwd], {
+    const result = spawnSync(process.execPath, [publisher, cwd], {
       encoding: "utf8",
       env: {
         ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, FIXTURE_LOG: log,
@@ -146,7 +146,7 @@ if (command === "curl") {
         FIXTURE_STATUS: "404", FIXTURE_REGISTRY: "{}", ...overrides,
       },
     })
-    const calls = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    const calls: string[][] = readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
     return { ...result, calls }
   }
   return { invoke, tarball, hash }
@@ -168,7 +168,8 @@ test("publishes the verified asset through a draft and only mirrors npm when ena
 
 test("release retry rejects a wrong digest, branch, or tag and skips an identical published release", (t) => {
   const { invoke, tarball, hash } = publicationFixture(t)
-  for (const overrides of [{ SHA256: "b".repeat(64) }, { GITHUB_REF: "refs/heads/release/v0.1.0" }, { FIXTURE_TAG_SHA: "b".repeat(40) }]) {
+  const rejected: Record<string, string>[] = [{ SHA256: "b".repeat(64) }, { GITHUB_REF: "refs/heads/release/v0.1.0" }, { FIXTURE_TAG_SHA: "b".repeat(40) }]
+  for (const overrides of rejected) {
     const result = invoke(overrides)
     assert.notEqual(result.status, 0)
     assert.ok(result.calls.every(([command]) => command === "git"), JSON.stringify(result.calls))

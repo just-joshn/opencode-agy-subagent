@@ -124,4 +124,4 @@ jobs:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
           NPM_PUBLISH_ENABLED: ${{ vars.NPM_PUBLISH_ENABLED }}
-        run: bash scripts/publish-release.sh "$RUNNER_TEMP/bundle"
+        run: node scripts/publish-release.mts "$RUNNER_TEMP/bundle"
