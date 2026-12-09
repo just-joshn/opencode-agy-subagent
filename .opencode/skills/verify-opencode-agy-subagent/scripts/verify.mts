@@ -241,8 +241,7 @@ export class Verification {
           }
         }
       } catch (error) {
-        if (!(error instanceof ApiTransportError)) throw error
-        this.save(`${label}-shutdown-error`, error.message)
+        this.save(`${label}-shutdown-error`, errorMessage(error))
       } finally {
         await stopProcess(proc, watched.closed)
         this.url = ""
@@ -268,7 +267,7 @@ export class Verification {
       payload = await response.text()
     } catch (error) {
       if (cancellable) this.signal?.throwIfAborted()
-      throw new ApiTransportError(errorMessage(error), { cause: error })
+      throw new Error(errorMessage(error), { cause: error })
     }
     if (!payload) return null as T
     try {
@@ -611,8 +610,6 @@ export class Verification {
       "Delegated command survived cancellation or the server went down")
   }
 }
-
-class ApiTransportError extends Error {}
 
 function formatErrors(errors: string[]) {
   return "[" + errors.map((error) => {
