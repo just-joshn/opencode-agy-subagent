@@ -5,11 +5,11 @@ Run OpenCode's `general` and `explore` subagents in Antigravity CLI. The plugin 
 ## Use in a project
 
 1. Put OpenCode `2.4.5`, Antigravity CLI `1.5.26`, Node.js, and ripgrep (`rg`) on your `PATH`. Sign in to Antigravity with `agy`.
-2. Copy `.agents/agents/opencode-general/`, `.agents/agents/opencode-explore/`, `.agents/plugins/local-search/`, and `.opencode/plugins/antigravity-subagents/` into the same paths in your project. Add the plugin entry from [`opencode.jsonc`](opencode.jsonc) to your project config.
-3. From your project, run `opencode debug agents` and check that `general` and `explore` use the `antigravity` provider. Then run `opencode plugin list` and look for `antigravity-subagents`.
+2. Copy `.agents/agents/opencode-general/`, `.agents/agents/opencode-explore/`, `.agents/plugins/local-search/`, and `.opencode/plugins/antigravity-subagents/` into the same paths in your project. OpenCode loads plugins in `.opencode/plugins/` automatically, so your config needs no entry.
+3. From your project, run `opencode debug agents` and check that `general` and `explore` use the `antigravity` provider.
 4. Run `agy -p /agents` and look for `opencode-general` and `opencode-explore`.
 
-General can edit workspace files. Explore has no file-editing or shell tools. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent, and `experimental.subagent_depth` applies as it does to other subagents. Removing the plugin restores OpenCode's own General and Explore.
+General can edit workspace files. Explore has no file-editing or shell tools. Both can search visible workspace files with `search_workspace`, which respects ripgrep ignore rules. OpenCode's `subagent` permission controls whether the caller can launch each agent, and `experimental.subagent_depth` applies as it does to other subagents. To restore OpenCode's own General and Explore, delete `.opencode/plugins/antigravity-subagents/` or add `"-antigravity-subagents"` to `plugins` in your config.
 
 Each turn runs with session-only Antigravity settings, whatever your saved Antigravity permission preset. Antigravity's file tools cannot read or write outside the workspace. General's terminal commands run in Antigravity's terminal sandbox, which blocks your home directory outside the workspace but allows reading system files and reading and writing temporary directories. Delegates can also read, but not change, the folders of the skills OpenCode has registered, such as another plugin's instructions installed outside the workspace. Before each turn the plugin lists the workspace's `.env` and `.env.*` files, except `.env.example`, and denies reading them to file tools and terminal commands. A file created during the turn is not covered until the next turn. A turn that Antigravity reports with a denied action fails with the denied tool named, even if Antigravity also replied. OpenCode does not retry a failed Antigravity turn, because a retry would repeat its file edits.
 
@@ -31,7 +31,7 @@ Other subagents, including agents from other plugins, are unaffected.
 
 ## Release
 
-[GitHub Releases](https://github.com/just-joshn/opencode-agy-subagent/releases) provides a project bundle and `SHA256SUMS.txt` for each published version. Verify the tarball with `shasum -a 256 -c SHA256SUMS.txt` and extract it into a temporary directory. The `package/` directory contains the files listed in the installation steps. Merge `opencode.jsonc` rather than replacing an existing project config. npm distribution, when enabled, provides the same bundle; it is not an OpenCode `plugins` registry entry.
+[GitHub Releases](https://github.com/just-joshn/opencode-agy-subagent/releases) provides a project bundle and `SHA256SUMS.txt` for each published version. Verify the tarball with `shasum -a 256 -c SHA256SUMS.txt` and extract it into a temporary directory. The `package/` directory contains the files listed in the installation steps. npm distribution, when enabled, provides the same bundle; it is not an OpenCode `plugins` registry entry.
 
 To prepare a release:
 

@@ -11,7 +11,7 @@ The user copies the bridge and profiles into a project and verifies that OpenCod
 ## How to get to it (user POV)
 
 - Follow the repository [installation steps](../../../../README.md#use-in-a-project).
-- Run `opencode debug agents`, `opencode plugin list`, and `agy -p /agents` in the project.
+- Run `opencode debug agents` and `agy -p /agents` in the project. `opencode api plugin.list` shows the bridge as `active`.
 - Restart the OpenCode server and submit an Explore delegation.
 
 ## Driving it with verify.py
@@ -23,5 +23,5 @@ Preconditions: the pinned CLIs, Node.js, ripgrep, and Antigravity sign-in are av
 
 ## Gotchas
 
-- A cold `opencode plugin list` may appear empty on the pinned version. Follow the documented ordering.
+- `opencode plugin list` lists only global package plugins, so it never shows the bridge. A cold `opencode api plugin.list` can be empty until the project has loaded, so run `opencode debug agents` first.
 - `agy agents` can exit successfully without listing the project profiles. Check the content of `agy -p /agents`.

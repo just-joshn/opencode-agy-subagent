@@ -13,7 +13,6 @@
     ".agents/plugins/local-search",
     ".opencode/plugins/antigravity-subagents",
     ".opencode/skills/verify-opencode-agy-subagent",
-    "opencode.jsonc",
     "CHANGELOG.md"
   ],
   "scripts": {

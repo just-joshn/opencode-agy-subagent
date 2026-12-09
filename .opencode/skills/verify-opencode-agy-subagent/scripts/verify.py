@@ -87,7 +87,6 @@ class Verification:
             f".opencode/plugins/{SERVER}",
         ):
             shutil.copytree(REPO / relative, self.work / relative)
-        shutil.copy2(REPO / "opencode.jsonc", self.work)
         (self.work / "sentinel.txt").write_text("VERIFY_READ_ONLY_C31\n")
         (self.work / "config").mkdir()
         (self.work / "config" / ".env").write_text("VERIFY_SECRET_E8=1\n")
@@ -228,6 +227,11 @@ class Verification:
     def cli(self, step, *args, check=True):
         return self.command(step, "opencode", "--server", self.url, *args, check=check)
 
+    def plugins(self, step):
+        listed = json.loads(self.cli(step, "api", "plugin.list"))
+        listed = listed.get("data", listed) if isinstance(listed, dict) else listed
+        return {plugin["id"]: plugin["state"]["status"] for plugin in listed}
+
     def ask(self, step, prompt, parent=None, expected_error=None, auto=False):
         args = ["run", "--archived", "--format", "json", "--model", self.model_name]
         if parent:
@@ -339,8 +343,8 @@ class Verification:
             "General and Explore do not run on their default Antigravity models",
         )
         require(
-            SERVER in self.cli(f"{step}-plugins", "plugin", "list"),
-            "Bridge plugin not listed",
+            self.plugins(f"{step}-plugins").get(SERVER) == "active",
+            "Bridge plugin not active",
         )
         output = self.command(f"{step}-agy-agents", "agy", "-p", "/agents")
         require(
@@ -715,24 +719,6 @@ class Verification:
         (self.work / f".opencode/plugins/{SERVER}").rename(
             self.base / "withheld-bridge"
         )
-        config_path = self.work / "opencode.jsonc"
-        sources = json.loads(
-            self.command(
-                "rollback-config", "opencode", "debug", "config", "--standalone"
-            )
-        )
-        config = next(
-            (
-                source["info"]
-                for source in sources
-                if source["type"] == "document"
-                and Path(source["path"]).resolve() == config_path
-            ),
-            None,
-        )
-        require(config is not None, "OpenCode did not load the project config")
-        config.pop("plugins", None)
-        config_path.write_text(json.dumps(config))
         with self.server("rollback"):
             agents = {
                 agent["id"]: agent
@@ -746,10 +732,7 @@ class Verification:
                 ),
                 "Rollback did not restore OpenCode's own General and Explore",
             )
-            require(
-                SERVER not in self.cli("rollback-plugins", "plugin", "list"),
-                "Bridge still listed",
-            )
+            require(SERVER not in self.plugins("rollback-plugins"), "Bridge still loaded")
 
     def boundary(self):
         self.command(
