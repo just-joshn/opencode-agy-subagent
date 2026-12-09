@@ -23,7 +23,7 @@
   },
   "scripts": {
     "typecheck": "tsc",
-    "test": "tsc && node --test",
+    "test": "tsc && node --test --experimental-test-coverage --test-coverage-include='.opencode/plugins/**' --test-coverage-include='.agents/plugins/**' --test-coverage-include='scripts/**' --test-coverage-branches=80",
     "pack:release": "node scripts/release.mts pack",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
