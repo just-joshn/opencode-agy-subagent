@@ -45,22 +45,26 @@ test("only a version change or explicit main dispatch can publish", (t) => {
   };
 
   git("init", "-q");
+  const commit = (...args: string[]) =>
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      ...args,
+    );
+  commit("--allow-empty", "-qm", "Before adding the package");
+  const beforePackage = git("rev-parse", "HEAD");
   setVersion("0.1.0");
   git("add", "package.json", "CHANGELOG.md");
-  git(
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "commit",
-    "-qm",
-    "Previous version",
-  );
+  commit("-qm", "Previous version");
   const before = git("rev-parse", "HEAD");
+  assert.equal(plan({ before: beforePackage }).publish, true);
   assert.equal(plan({ before }).build, false);
   assert.equal(plan({ event: "workflow_dispatch" }).publish, false);
   assert.equal(plan({ event: "workflow_dispatch", requested: "true" }).publish, true);
@@ -81,6 +85,21 @@ test("only a version change or explicit main dispatch can publish", (t) => {
   assert.equal(plan({ ref: "release/v0.2.0", before }).publish, false);
   setVersion("0.2.0-1");
   assert.equal(plan({ before }).dist_tag, "next");
+  setVersion("0.2.0-latest.1");
+  assert.equal(plan({ before }).dist_tag, "next");
+  assert.equal(plan({ before: "0".repeat(40) }).publish, true);
+  const invalid = spawnSync(process.execPath, [planner, "plan"], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_EVENT_NAME: "push",
+      BEFORE: "HEAD",
+    },
+  });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Expected a commit SHA for the previous revision/);
 });
 
 test("invalid versions and missing or duplicate changelog notes fail planning", (t) => {
@@ -88,12 +107,15 @@ test("invalid versions and missing or duplicate changelog notes fail planning", 
   const plan = () => spawnSync(process.execPath, [planner, "plan"], { cwd, encoding: "utf8" });
   writeFileSync(join(cwd, "package.json"), '{"version":"0.1.0-01"}');
   assert.match(plan().stderr, /Invalid release version/);
+  writeFileSync(join(cwd, "package.json"), '{"version":1}');
+  assert.match(plan().stderr, /Invalid release version/);
 
   writeFileSync(join(cwd, "package.json"), '{"version":"0.1.0"}');
   for (const changelog of [
     "## 0.2.0\n- Other version",
     "## 0.1.0\n",
     "## 0.1.0\n- One\n## 0.1.0\n- Two",
+    "##\n- An untitled section is not release notes.",
   ]) {
     writeFileSync(join(cwd, "CHANGELOG.md"), changelog);
     const result = plan();
@@ -116,7 +138,7 @@ test("build metadata fails planning and packing before npm drops it", (t) => {
   }
 });
 
-test("release notes keep fenced code and end at the next real H2", (t) => {
+test("packing preserves fenced release notes and appends the verified bundle to workflow outputs", (t) => {
   const cwd = scratch(t);
   writeFileSync(
     join(cwd, "package.json"),
@@ -158,37 +180,108 @@ test("release notes keep fenced code and end at the next real H2", (t) => {
     "",
   ].join("\n");
   writeFileSync(join(cwd, "CHANGELOG.md"), changelog);
-  const result = spawnSync(process.execPath, [planner, "pack", "out"], { cwd, encoding: "utf8" });
+  const output = join(cwd, "github-output");
+  writeFileSync(output, "previous=value\n");
+  const result = spawnSync(process.execPath, [planner, "pack", "out"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_RUN_ATTEMPT: "2" },
+  });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(cwd, "out/release-notes.md"), "utf8"), `${notes}\n`);
+  const tarball = "fixture-pkg-0.1.0.tgz";
+  const sha256 = createHash("sha256")
+    .update(readFileSync(join(cwd, "out", tarball)))
+    .digest("hex");
+  assert.equal(readFileSync(join(cwd, "out/SHA256SUMS.txt"), "utf8"), `${sha256}  ${tarball}\n`);
+  assert.deepEqual(JSON.parse(result.stdout), { tarball, sha256, artifact: "release-2" });
+  assert.deepEqual(
+    readFileSync(output, "utf8").trimEnd().split("\n").sort(),
+    [`tarball=${tarball}`, `sha256=${sha256}`, "artifact=release-2", "previous=value"].sort(),
+  );
+  const local = spawnSync(process.execPath, [planner, "pack", "local"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_OUTPUT: "", GITHUB_RUN_ATTEMPT: undefined },
+  });
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(JSON.parse(local.stdout).artifact, "release-local");
 });
 
-function publicationFixture(t: TestContext) {
+test("the release CLI reports usage for an unknown command or missing pack destination", (t) => {
+  const cwd = scratch(t);
+  writeFileSync(join(cwd, "package.json"), '{"version":"0.1.0"}');
+  for (const [args, usage] of [
+    [["publish"], /Usage: node scripts\/release\.mts <plan \| pack destination>/],
+    [["pack"], /Usage: node scripts\/release\.mts pack <destination>/],
+  ] as const) {
+    const result = spawnSync(process.execPath, [planner, ...args], { cwd, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, usage);
+  }
+});
+
+test("packing rejects a different version or a tarball outside the bundle", (t) => {
+  const cwd = scratch(t);
+  const bin = join(cwd, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(cwd, "package.json"), '{"name":"fixture-pkg","version":"0.1.0"}');
+  writeFileSync(join(cwd, "CHANGELOG.md"), "## 0.1.0\n- Notes.\n");
+  writeFileSync(
+    join(bin, "npm"),
+    `#!${process.execPath}\nconsole.log(process.env.FIXTURE_PACK)\n`,
+    { mode: 0o700 },
+  );
+  writeFileSync(join(cwd, "github-output"), "");
+  for (const pack of [
+    { filename: "fixture-pkg-0.2.0.tgz", version: "0.2.0" },
+    { filename: "../fixture-pkg-0.1.0.tgz", version: "0.1.0" },
+  ]) {
+    const result = spawnSync(process.execPath, [planner, "pack", "out"], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        FIXTURE_PACK: JSON.stringify([pack]),
+        GITHUB_OUTPUT: join(cwd, "github-output"),
+      },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /packed tarball does not match the release manifest/);
+    assert.equal(readFileSync(join(cwd, "github-output"), "utf8"), "");
+  }
+});
+
+function publicationFixture(t: TestContext, version = "0.1.0") {
   const cwd = scratch(t);
   const bin = join(cwd, "bin");
   const log = join(cwd, "calls.jsonl");
-  const tarball = "justjoshn-opencode-agy-subagent-0.1.0.tgz";
+  const tag = `v${version}`;
+  const tarball = `justjoshn-opencode-agy-subagent-${version}.tgz`;
   mkdirSync(bin);
   mkdirSync(join(cwd, "package"));
   writeFileSync(
     join(cwd, "package/package.json"),
     JSON.stringify({
       name: "@justjoshn/opencode-agy-subagent",
-      version: "0.1.0",
+      version,
       repository: { url: `git+https://github.com/${project}.git` },
     }),
   );
   writeFileSync(join(cwd, "release-notes.md"), "- Release notes.\n");
   execFileSync("tar", ["-czf", tarball, "package"], { cwd });
-  const hash = createHash("sha256")
-    .update(readFileSync(join(cwd, tarball)))
-    .digest("hex");
+  const bytes = readFileSync(join(cwd, tarball));
+  const hash = createHash("sha256").update(bytes).digest("hex");
   const fake = `#!${process.execPath}
 const fs = require("node:fs")
 const command = require("node:path").basename(process.argv[1])
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.FIXTURE_LOG, JSON.stringify([command, ...args]) + "\\n")
-if (command === "git" && process.env.FIXTURE_TAG_SHA) console.log(process.env.FIXTURE_TAG_SHA + "\\trefs/tags/v0.1.0")
+if (command === "git") {
+  if (process.env.FIXTURE_TAG_SHA) console.log(process.env.FIXTURE_TAG_SHA + "\\trefs/tags/" + process.env.TAG)
+  if (process.env.FIXTURE_PEELED_SHA) console.log(process.env.FIXTURE_PEELED_SHA + "\\trefs/tags/" + process.env.TAG + "^{}")
+}
 if (command === "gh" && args[0] === "api") console.log(process.env.FIXTURE_RELEASES)
 if (command === "curl") {
   fs.writeFileSync(args[args.indexOf("-o") + 1], process.env.FIXTURE_REGISTRY)
@@ -197,9 +290,9 @@ if (command === "curl") {
 `;
   for (const name of ["git", "gh", "curl", "npm"])
     writeFileSync(join(bin, name), fake, { mode: 0o700 });
-  const invoke = (overrides: Record<string, string> = {}) => {
+  const invoke = (overrides: Record<string, string | undefined> = {}, args = [cwd]) => {
     writeFileSync(log, "");
-    const result = spawnSync(process.execPath, [publisher, cwd], {
+    const result = spawnSync(process.execPath, [publisher, ...args], {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -210,11 +303,12 @@ if (command === "curl") {
         GH_REPO: project,
         TARBALL: tarball,
         SHA256: hash,
-        TAG: "v0.1.0",
+        TAG: tag,
         PRERELEASE: "false",
         DIST_TAG: "latest",
         NPM_PUBLISH_ENABLED: "false",
         FIXTURE_TAG_SHA: "",
+        FIXTURE_PEELED_SHA: "",
         FIXTURE_RELEASES: "[]",
         FIXTURE_STATUS: "404",
         FIXTURE_REGISTRY: "{}",
@@ -228,7 +322,7 @@ if (command === "curl") {
       .map((line) => JSON.parse(line));
     return { ...result, calls };
   };
-  return { invoke, tarball, hash };
+  return { invoke, tarball, hash, bytes };
 }
 
 test("publishes the verified asset through a draft and only mirrors npm when enabled", (t) => {
@@ -279,12 +373,16 @@ test("release retry rejects a wrong digest, branch, or tag and skips an identica
     );
   }
   const released = invoke({
-    FIXTURE_TAG_SHA: revision,
-    FIXTURE_RELEASES: JSON.stringify([
-      { tag_name: "v0.1.0", draft: false, assets: [{ name: tarball, digest: `sha256:${hash}` }] },
-    ]),
+    FIXTURE_TAG_SHA: "b".repeat(40),
+    FIXTURE_PEELED_SHA: revision,
+    FIXTURE_RELEASES:
+      JSON.stringify([{ tag_name: "v0.0.9", name: 'Older release ["stable"]' }]) +
+      JSON.stringify([
+        { tag_name: "v0.1.0", draft: false, assets: [{ name: tarball, digest: `sha256:${hash}` }] },
+      ]),
   });
   assert.equal(released.status, 0, released.stderr);
+  assert.match(released.stdout, /already contains the verified tarball/);
   assert.deepEqual(
     released.calls.map(([command, action]) => [command, action]),
     [
@@ -309,4 +407,136 @@ test("a draft retries with the same asset and stays unpublished if npm fails", (
     result.calls.filter(([command, action]) => command === "gh" && action === "release"),
     [["gh", "release", "upload", "v0.1.0", tarball, "SHA256SUMS.txt", "--clobber"]],
   );
+});
+
+test("a prerelease publishes under its npm channel without replacing GitHub latest", (t) => {
+  const { invoke, tarball } = publicationFixture(t, "0.2.0-rc.1");
+  const tag = "v0.2.0-rc.1";
+  const result = invoke({ PRERELEASE: "true", DIST_TAG: "rc", NPM_PUBLISH_ENABLED: "true" });
+  assert.equal(result.status, 0, result.stderr);
+  const create = result.calls.find(
+    ([command, action, verb]) => command === "gh" && action === "release" && verb === "create",
+  );
+  assert.equal(create?.[3], tag);
+  assert.ok(create?.includes("--prerelease"));
+  assert.deepEqual(
+    result.calls.filter(([command]) => command === "npm"),
+    [["npm", "publish", `./${tarball}`, "--ignore-scripts", "--tag", "rc"]],
+  );
+  assert.deepEqual(result.calls.at(-1), [
+    "gh",
+    "release",
+    "edit",
+    tag,
+    "--draft=false",
+    "--latest=false",
+  ]);
+});
+
+test("a retry promotes the GitHub draft without republishing matching npm bytes", (t) => {
+  const { invoke, bytes } = publicationFixture(t);
+  const result = invoke({
+    NPM_PUBLISH_ENABLED: "true",
+    FIXTURE_RELEASES: JSON.stringify([
+      { tag_name: "v0.1.0", draft: true, target_commitish: revision },
+    ]),
+    FIXTURE_STATUS: "200",
+    FIXTURE_REGISTRY: JSON.stringify({
+      dist: { integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}` },
+    }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /@justjoshn\/opencode-agy-subagent@0\.1\.0 already contains the verified tarball/,
+  );
+  assert.deepEqual(
+    result.calls.filter(([command]) => command === "npm"),
+    [],
+  );
+  assert.deepEqual(result.calls.at(-1), [
+    "gh",
+    "release",
+    "edit",
+    "v0.1.0",
+    "--draft=false",
+    "--latest=true",
+  ]);
+});
+
+test("a retry leaves the GitHub draft unpublished when npm integrity disagrees or is missing", (t) => {
+  const { invoke, tarball } = publicationFixture(t);
+  for (const [registry, error] of [
+    [
+      {
+        dist: {
+          integrity: `sha512-${createHash("sha512").update("different tarball").digest("base64")}`,
+        },
+      },
+      /is on npm with different bytes/,
+    ],
+    [{}, /registry returned no integrity/],
+  ] as const) {
+    const result = invoke({
+      NPM_PUBLISH_ENABLED: "true",
+      FIXTURE_RELEASES: JSON.stringify([
+        { tag_name: "v0.1.0", draft: true, target_commitish: revision },
+      ]),
+      FIXTURE_STATUS: "200",
+      FIXTURE_REGISTRY: JSON.stringify(registry),
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.deepEqual(
+      result.calls.filter(
+        ([command, action]) => command === "npm" || (command === "gh" && action === "release"),
+      ),
+      [["gh", "release", "upload", "v0.1.0", tarball, "SHA256SUMS.txt", "--clobber"]],
+    );
+  }
+});
+
+test("publication refuses a draft targeting another commit or a published asset with different bytes", (t) => {
+  const { invoke, tarball } = publicationFixture(t);
+  for (const [release, error] of [
+    [{ draft: true, target_commitish: "b".repeat(40) }, /Draft v0\.1\.0 targets another commit/],
+    [
+      { draft: false, assets: [{ name: tarball, digest: `sha256:${"b".repeat(64)}` }] },
+      /already published with a different commit or asset/,
+    ],
+    [{ draft: false }, /already published with a different commit or asset/],
+  ] as const) {
+    const result = invoke({
+      FIXTURE_TAG_SHA: revision,
+      FIXTURE_RELEASES: JSON.stringify([{ tag_name: "v0.1.0", ...release }]),
+      NPM_PUBLISH_ENABLED: "true",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.deepEqual(
+      result.calls.map(([command, action]) => [command, action]),
+      [
+        ["git", "ls-remote"],
+        ["gh", "api"],
+      ],
+    );
+  }
+});
+
+test("publication rejects missing workflow inputs and a bundle for another release", (t) => {
+  const { invoke } = publicationFixture(t);
+  for (const [result, error] of [
+    [invoke({ GITHUB_REF: undefined }), /Only main can publish a release/],
+    [invoke({}, []), /Usage: node scripts\/publish-release\.mts <bundle directory>/],
+    [invoke({ SHA256: undefined }), /SHA256 is not set/],
+    [invoke({ TAG: "v0.2.0" }), /is not version 0\.2\.0/],
+    [
+      invoke({ GH_REPO: "example/another-project" }),
+      /is not version 0\.1\.0 of example\/another-project/,
+    ],
+  ] as const) {
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.deepEqual(result.calls, []);
+  }
 });
