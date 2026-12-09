@@ -144,14 +144,7 @@ type ToolResult = {
 };
 type Part = SessionRequestMessage["content"][number];
 
-class Message {
-  readonly role: string;
-  readonly content: Part[];
-  constructor({ role, content }: { role: string; content: Part[] }) {
-    this.role = role;
-    this.content = content;
-  }
-}
+type Message = { readonly role: string; readonly content: Part[] };
 
 type ContextEvent = { model: Model; messages: Message[] };
 type Events = {
@@ -372,8 +365,7 @@ test("request headers distinguish child, main, and unnamed child sessions; Antig
 
 test("child titles come from the first line of the newest user message", async () => {
   const host = await openHost(".");
-  const message = (text: string) =>
-    new Message({ role: "user", content: [{ type: "text", text }] });
+  const message = (text: string): Message => ({ role: "user", content: [{ type: "text", text }] });
   for (const [messages, expected] of [
     [
       [message("Old"), message("Summarize <message>\n  Fix checkout\nDetails\n</message> please.")],
@@ -412,19 +404,19 @@ test("another provider can read Antigravity tool history in context and compacti
   };
   const local = { ...tool, providerExecuted: false };
   const other = { ...tool, id: "other-call" };
-  const assistant = new Message({ role: "assistant", content: [tool, result, local, other] });
-  const ordinary = new Message({
+  const assistant: Message = { role: "assistant", content: [tool, result, local, other] };
+  const ordinary: Message = {
     role: "assistant",
     content: [{ type: "text", text: "Ordinary history" }],
-  });
-  const nonAssistant = new Message({ role: "tool", content: [result] });
+  };
+  const nonAssistant: Message = { role: "tool", content: [result] };
   const messages = [assistant, ordinary, nonAssistant];
-  const history = () =>
-    messages.map(({ role, content }) => new Message({ role, content: structuredClone(content) }));
+  const history = (): Message[] =>
+    messages.map(({ role, content }) => ({ role, content: structuredClone(content) }));
   for (const hook of ["session.context", "session.compaction"] as const) {
     const rewritten = await host.dispatch(hook, { model: parentModel, messages: history() });
     assert.deepEqual(rewritten.messages, [
-      new Message({
+      {
         role: "assistant",
         content: [
           { type: "text", text: 'Antigravity ran read_file {"path":"notes.txt"}' },
@@ -432,7 +424,7 @@ test("another provider can read Antigravity tool history in context and compacti
           local,
           other,
         ],
-      }),
+      },
       ordinary,
       nonAssistant,
     ]);

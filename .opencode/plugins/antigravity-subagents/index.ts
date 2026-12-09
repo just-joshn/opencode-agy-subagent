@@ -23,7 +23,7 @@ import {
 
 const HEALTHY_FOR_MS = 60_000;
 
-type Part = SessionRequestMessage["content"][number];
+type Part = Extract<SessionRequestMessage, { role: "assistant" }>["content"][number];
 type ToolPart = Extract<Part, { type: "tool-call" | "tool-result" }>;
 
 /** The `subagent` tool input fields this plugin reads; OpenCode validates the call against the tool's schema. */
@@ -70,14 +70,7 @@ function withoutAntigravityTools(event: SessionContext) {
   if (event.model.providerID === PROVIDER) return;
   event.messages = event.messages.map((message) => {
     if (message.role !== "assistant" || !message.content.some(fromAntigravity)) return message;
-    // Messages are schema class instances, so the rewritten one keeps its class.
-    const Message = message.constructor as new (
-      fields: SessionRequestMessage,
-    ) => SessionRequestMessage;
-    return new Message({
-      ...message,
-      content: message.content.map(asText),
-    } as SessionRequestMessage);
+    return { ...message, content: message.content.map(asText) };
   });
 }
 

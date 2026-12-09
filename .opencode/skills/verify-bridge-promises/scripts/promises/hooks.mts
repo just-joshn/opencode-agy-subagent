@@ -58,13 +58,7 @@ const PARTS = {
     providerExecuted: true,
   },
 } satisfies Record<string, Part>;
-class Message {
-  declare role: "user" | "assistant";
-  declare content: Part[];
-  constructor(fields: { role: Message["role"]; content: Part[] }) {
-    Object.assign(this, fields);
-  }
-}
+type Message = { role: "user" | "assistant"; content: Part[] };
 
 function* messages(limit: number) {
   const names = Object.keys(PARTS) as (keyof typeof PARTS)[];
@@ -193,11 +187,11 @@ export default {
         for (const names of messages(3)) {
           cases++;
           const { hooks } = await setup(bridge);
-          const assistant = new Message({
+          const assistant: Message = {
             role: "assistant",
             content: names.map((name) => ({ ...PARTS[name] })),
-          });
-          const user = new Message({ role: "user", content: [{ type: "text", text: "u" }] });
+          };
+          const user: Message = { role: "user", content: [{ type: "text", text: "u" }] };
           const event = { model: { providerID: provider, id: "m" }, messages: [user, assistant] };
           await hooks[hook](event);
           const [afterUser, afterAssistant] = event.messages;
@@ -211,8 +205,7 @@ export default {
             )
               problems.push("changed a message it should leave alone");
           } else {
-            if (!(afterAssistant instanceof Message) || afterAssistant.role !== "assistant")
-              problems.push("lost the message's class or role");
+            if (afterAssistant?.role !== "assistant") problems.push("lost the message's role");
             for (const [index, name] of names.entries()) {
               const part = afterAssistant.content?.[index];
               if (name.startsWith("agy")) {
